@@ -1,6 +1,8 @@
-# zzinstall
+# common
 
-Shared Go primitives for installing zzRouter and zztrace, extracted from zzRouter with its Apache 2.0 license and notices. The module is currently local; it has not been published to GitHub or the Go proxy.
+Tools and libraries shared across projects. The Go module is `github.com/stperic/common`; its first consumers are zzRouter and zztrace. The repository is currently local and has not been published to GitHub or the Go proxy.
+
+The initial packages handle installation and release delivery, extracted from zzRouter with its Apache 2.0 license and notices. Add other shared capabilities as focused packages with their own tests and clear consumers. Keep command entry points in `cmd/` and reusable code in the package that owns the concern. Product-specific policy stays in each product.
 
 | Package | Owns | Caller retains |
 | --- | --- | --- |
@@ -13,10 +15,10 @@ Shared Go primitives for installing zzRouter and zztrace, extracted from zzRoute
 `cmd/zzrelease` exposes `pack`, `checksums`, `sign` and `validate-version`. For example, from a consumer module:
 
 ```sh
-go run github.com/stperic/zzinstall/cmd/zzrelease validate-version 0.1.0-rc.1
-go run github.com/stperic/zzinstall/cmd/zzrelease pack --output dist/product.tar.gz build/product LICENSE NOTICE
-go run github.com/stperic/zzinstall/cmd/zzrelease checksums --output dist/checksums.txt dist/product.tar.gz
-go run github.com/stperic/zzinstall/cmd/zzrelease sign --identity "$RELEASE_IDENTITY" --issuer https://token.actions.githubusercontent.com dist/checksums.txt
+go run github.com/stperic/common/cmd/zzrelease validate-version 0.1.0-rc.1
+go run github.com/stperic/common/cmd/zzrelease pack --output dist/product.tar.gz build/product LICENSE NOTICE
+go run github.com/stperic/common/cmd/zzrelease checksums --output dist/checksums.txt dist/product.tar.gz
+go run github.com/stperic/common/cmd/zzrelease sign --identity "$RELEASE_IDENTITY" --issuer https://token.actions.githubusercontent.com dist/checksums.txt
 ```
 
 Signing runs the caller's pinned `cosign` executable inside the product release job. It does not move signing into another workflow or choose a publisher from downloaded metadata. Verification requires the exact tag identity, Sigstore bundle v0.3, transparency evidence and an observed signing time. The embedded public trust material was carried from zzRouter; changing that trust is a separate reviewed dependency update.

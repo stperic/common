@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/stperic/zzinstall/artifact"
-	"github.com/stperic/zzinstall/release"
+	"github.com/stperic/common/artifact"
+	"github.com/stperic/common/release"
 )
 
 func run(args []string) error {

@@ -1,4 +1,4 @@
-module github.com/stperic/zzinstall
+module github.com/stperic/common
 
 go 1.26.9
 

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stperic/zzinstall/retry"
+	"github.com/stperic/common/retry"
 )
 
 const (

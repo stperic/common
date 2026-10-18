@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stperic/zzinstall/artifact"
+	"github.com/stperic/common/artifact"
 	"github.com/stretchr/testify/require"
 )
 

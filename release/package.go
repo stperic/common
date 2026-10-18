@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stperic/zzinstall/artifact"
+	"github.com/stperic/common/artifact"
 )
 
 func inputs(output string, files []string) ([]string, error) {

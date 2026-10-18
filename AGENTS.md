@@ -1,6 +1,8 @@
-# zzinstall instructions
+# common instructions
 
-This module owns artifact delivery, verification, staging and release packaging shared by zzRouter and zztrace. Keep product naming, publisher authority, service privileges, database migrations and rollback history in consumers. Read README.md before changing a boundary.
+This repository holds tools and libraries shared across projects. Its Go module is `github.com/stperic/common`. Read README.md before changing a boundary. Add focused packages for actual shared needs, with explicit consumers and tests; avoid a catch-all utility package or dependencies between unrelated capabilities.
+
+The initial packages own artifact delivery, verification, staging and release packaging used by zzRouter and zztrace. Keep product naming, publisher authority, service privileges, database migrations and rollback history in consumers.
 
 Preserve extracted behavior and move tests with code. Do not import a consumer module. Changes to shared contracts require checking all callers in sibling zzrouter and zztrace checkouts. Format changed Go files and run `go test -race ./...`, `go vet ./...` and `go build ./...` before committing.
 
