@@ -11,6 +11,9 @@ The initial packages handle installation and release delivery, extracted from zz
 | `artifact` | Offline Sigstore bundles, SHA256, canonical versions, bounded tar/zip extraction | Exact publisher workflow, issuer, version and binary matcher |
 | `install` | Process locks, immutable staging, symlink activation and error restoration | Prefix ownership, binary set, history, service and database lifecycle |
 | `release` | Deterministic packaging, sorted checksums, cosign signing and verification | Native/cgo builds, tool pins, release job and publication |
+| [`mcp`](mcp/README.md) | MCP schemas, structured errors/results, server configuration, stdio and HTTP transport | Tools, routing, authorization, domain error bodies and summaries |
+
+The MCP implementation and tests moved from the local `zzmcp` module. zztrace and zzRouter use this package; the original repository retains historical source and trace evidence. Its licensing remains undecided, matching its previous status. The Apache 2.0 license and notice cover the installation code extracted from zzRouter.
 
 `cmd/zzrelease` exposes `pack`, `checksums`, `sign` and `validate-version`. For example, from a consumer module:
 
