@@ -1,6 +1,6 @@
 # common
 
-Tools and libraries shared across projects. The Go module is `github.com/stperic/common`; its first consumers are zzRouter and zztrace. The repository is currently local and has not been published to GitHub or the Go proxy.
+Tools and libraries shared across projects. The Go module is `github.com/stperic/common`; its first consumers are zzRouter and zztrace. The repository is private. Releases use immutable Go module tags and authenticated Git access.
 
 The initial packages handle installation and release delivery, extracted from zzRouter with its Apache 2.0 license and notices. Add other shared capabilities as focused packages with their own tests and clear consumers. Keep command entry points in `cmd/` and reusable code in the package that owns the concern. Product-specific policy stays in each product.
 
@@ -13,16 +13,21 @@ The initial packages handle installation and release delivery, extracted from zz
 | `release` | Deterministic packaging, sorted checksums, cosign signing and verification | Native/cgo builds, tool pins, release job and publication |
 | [`mcp`](mcp/README.md) | MCP schemas, structured errors/results, server configuration, stdio and HTTP transport | Tools, routing, authorization, domain error bodies and summaries |
 
-The MCP implementation and tests moved from the local `zzmcp` module. zztrace and zzRouter use this package; the original repository retains historical source and trace evidence. Its licensing remains undecided, matching its previous status. The Apache 2.0 license and notice cover the installation code extracted from zzRouter.
+The MCP implementation and tests moved from the local `zzmcp` module. zztrace and zzRouter use this package; the original repository retains historical source and trace evidence. The owner selected Apache-2.0 for the MCP component on 2026-10-18. The root license covers this module, with the original zzRouter attribution preserved in NOTICE. Repository visibility is private; source and release access require authorization even though recipients receive Apache-2.0 rights.
 
-`cmd/zzrelease` exposes `pack`, `checksums`, `sign` and `validate-version`. For example, from a consumer module:
+`cmd/zzrelease` exposes `pack`, `checksums`, `notices`, `sign` and `validate-version`. For example, from a consumer module:
 
 ```sh
 go run github.com/stperic/common/cmd/zzrelease validate-version 0.1.0-rc.1
+go run github.com/stperic/common/cmd/zzrelease notices --output THIRD_PARTY_NOTICES ./cmd/product
 go run github.com/stperic/common/cmd/zzrelease pack --output dist/product.tar.gz build/product LICENSE NOTICE
 go run github.com/stperic/common/cmd/zzrelease checksums --output dist/checksums.txt dist/product.tar.gz
 go run github.com/stperic/common/cmd/zzrelease sign --identity "$RELEASE_IDENTITY" --issuer https://token.actions.githubusercontent.com dist/checksums.txt
 ```
+
+`notices` queries the compiled package graph, including replacement modules, and includes the Go standard-library license and dependency LICENSE/COPYING/NOTICE files. It uses the current build environment by default. For cross-built binaries, pass `--platforms linux/amd64,linux/arm64` and any `--tags release`; set `CGO_ENABLED` to match the product build. Missing licenses or failed graph queries leave an existing output untouched. Package the product's own LICENSE and NOTICE separately.
+
+Official Go distributions keep their license at `GOROOT/LICENSE`. For a distribution that relocates it, pass the exact toolchain license with `--go-license PATH`, for example `"$(brew --prefix go)/LICENSE"` for Homebrew.
 
 Signing runs the caller's pinned `cosign` executable inside the product release job. It does not move signing into another workflow or choose a publisher from downloaded metadata. Verification requires the exact tag identity, Sigstore bundle v0.3, transparency evidence and an observed signing time. The embedded public trust material was carried from zzRouter; changing that trust is a separate reviewed dependency update.
 
@@ -38,4 +43,6 @@ go vet ./...
 go build ./...
 ```
 
-Before merging consumer integration into a published product, publish an immutable module revision, replace local sibling directives with that version, and run clean hosted CI and the signed release smoke test. No public release or native Windows/Linux qualification is claimed by the local macOS trial.
+Consumers set `GOPRIVATE=github.com/stperic/common` and authenticate Git to GitHub with an account or read-only deploy key that can read this repository. This avoids sending private module paths to the public Go proxy and checksum service. CI must keep credentials and private source caches out of public or fork-accessible jobs.
+
+Before merging consumer integration, pin an immutable published module version, remove local sibling directives, and pass clean hosted CI. Product release signing and native installation qualification remain with each product.
