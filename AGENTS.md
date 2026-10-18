@@ -4,7 +4,7 @@ This repository holds tools and libraries shared across projects. Its Go module 
 
 The initial packages own artifact delivery, verification, staging and release packaging used by zzRouter and zztrace. Keep product naming, publisher authority, service privileges, database migrations and rollback history in consumers.
 
-`mcp` owns the shared conventions over the official MCP Go SDK, moved from `zzmcp`. Keep tools, dispatch, authorization and domain schemas in consumers. Preserve SDK validation and transport contracts when adapting a consumer. The original MCP component's license remains undecided; do not infer a publication decision from its relocation.
+`mcp` owns the shared conventions over the official MCP Go SDK, moved from `zzmcp`. Keep tools, dispatch, authorization and domain schemas in consumers. Preserve SDK validation and transport contracts when adapting a consumer. The owner selected Apache-2.0 for the MCP component and private repository visibility on 2026-10-18.
 
 Preserve extracted behavior and move tests with code. Do not import a consumer module. Changes to shared contracts require checking all callers in sibling zzrouter and zztrace checkouts. Format changed Go files and run `go test -race ./...`, `go vet ./...` and `go build ./...` before committing.
 

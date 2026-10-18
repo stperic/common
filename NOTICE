@@ -4,5 +4,6 @@ Includes installation and transfer code extracted from zzRouter.
 Copyright 2026 Medoya LLC
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-The mcp package was moved from the local zzmcp module. Its license has not
-been selected; the Apache notice above applies to the zzRouter extraction.
+The mcp package was moved from the local zzmcp module. The project owner
+selected Apache License, Version 2.0 for it on 2026-10-18. The same license
+covers the additional shared release tools.
