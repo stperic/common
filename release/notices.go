@@ -146,7 +146,8 @@ func Notices(ctx context.Context, output string, opts NoticeOptions) error {
 		for _, entry := range entries {
 			lower := strings.ToLower(entry.Name())
 			licenseFile := strings.HasPrefix(lower, "license") || strings.HasPrefix(lower, "licence") || strings.HasPrefix(lower, "copying")
-			if !entry.Type().IsRegular() || (!licenseFile && !strings.HasPrefix(lower, "notice")) {
+			noticeFile := strings.HasPrefix(lower, "notice") || strings.HasPrefix(lower, "third_party_notice") || strings.HasPrefix(lower, "third-party-notice")
+			if !entry.Type().IsRegular() || (!licenseFile && !noticeFile) {
 				continue
 			}
 			data, err := os.ReadFile(filepath.Join(modules[name], entry.Name()))

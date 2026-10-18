@@ -25,7 +25,7 @@ go run github.com/stperic/common/cmd/zzrelease checksums --output dist/checksums
 go run github.com/stperic/common/cmd/zzrelease sign --identity "$RELEASE_IDENTITY" --issuer https://token.actions.githubusercontent.com dist/checksums.txt
 ```
 
-`notices` queries the compiled package graph, including replacement modules, and includes the Go standard-library license and dependency LICENSE/COPYING/NOTICE files. It uses the current build environment by default. For cross-built binaries, pass `--platforms linux/amd64,linux/arm64` and any `--tags release`; set `CGO_ENABLED` to match the product build. Missing licenses or failed graph queries leave an existing output untouched. Package the product's own LICENSE and NOTICE separately.
+`notices` queries the compiled package graph, including replacement modules, and includes the Go standard-library license and dependency LICENSE/COPYING/NOTICE files, including published third-party notices. It uses the current build environment by default. For cross-built binaries, pass `--platforms linux/amd64,linux/arm64` and any `--tags release`; set `CGO_ENABLED` to match the product build. Missing licenses or failed graph queries leave an existing output untouched. Package the product's own LICENSE and NOTICE separately.
 
 Official Go distributions keep their license at `GOROOT/LICENSE`. For a distribution that relocates it, pass the exact toolchain license with `--go-license PATH`, for example `"$(brew --prefix go)/LICENSE"` for Homebrew.
 

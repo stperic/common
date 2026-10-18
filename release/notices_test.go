@@ -43,6 +43,8 @@ func noticeFixture(t *testing.T) (string, string) {
 	write("platform_arm64.go", "package main\nimport _ \"example.test/e\"\n")
 	write("cgo.go", "//go:build cgo\n\npackage main\nimport _ \"example.test/f\"\n")
 	write("dependency a/NOTICE", "notice for dependency a\n")
+	write("dependency a/THIRD_PARTY_NOTICES", "bundled grammar attribution\n")
+	write("dependency b/third-party-notices.txt", "bundled dependency attribution\n")
 	write("LICENSE", "main module license is packaged separately\n")
 	write("go-license", "fixture toolchain license\n")
 	return dir, filepath.Join(dir, "THIRD_PARTY_NOTICES")
@@ -77,6 +79,8 @@ func TestNoticesUsesBuildGraphAndReplacementPaths(t *testing.T) {
 		require.Contains(t, text, "license for dependency "+name)
 	}
 	require.Contains(t, text, "notice for dependency a")
+	require.Contains(t, text, "bundled grammar attribution")
+	require.Contains(t, text, "bundled dependency attribution")
 	require.NotContains(t, text, "dependency d")
 	require.NotContains(t, text, "main module license")
 	require.NotContains(t, text, dir)
