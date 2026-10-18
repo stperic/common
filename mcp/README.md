@@ -23,7 +23,7 @@ Import `github.com/stperic/common/mcp`, usually as `commonmcp` alongside the off
 
 zztrace uses the typed and raw-schema tool helpers for its traceability and authority servers. zzRouter uses shared server construction, schema normalization, error middleware and HTTP transport; it retains SDK typed registration to preserve its output-schema validation and input coercion. Both products keep their tools, routing and authorization.
 
-The owner selected Apache-2.0 for this component on 2026-10-18; see the root LICENSE and NOTICE. The module is being prepared for private publication. Consumers currently use a sibling replacement for `github.com/stperic/common`; release integration replaces it with an authenticated immutable module version.
+The owner selected Apache-2.0 for this component on 2026-10-18; see the root LICENSE and NOTICE. The repository is private. Consumers pin a released `github.com/stperic/common` module version and authenticate Git downloads as described in the root README.
 
 ## Development
 

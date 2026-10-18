@@ -10,4 +10,4 @@ Preserve extracted behavior and move tests with code. Do not import a consumer m
 
 Run installation tests only in disposable owned prefixes. Never substitute a checksum for publisher authentication on a remote release. Do not add downloaded commands or install locations to privileged protocols. Never use em dashes in user-facing strings or documentation.
 
-The initial module is local and unpublished. Keep consumer work on an integration branch until an immutable published dependency replaces sibling paths. Publication and live deployment are separate from local development.
+The repository is private. Keep consumer work on an integration branch until an immutable published dependency replaces sibling paths. Authenticate private Git downloads and set GOPRIVATE for this module; do not put its source in publicly accessible CI caches. Publication and live deployment are separate from local development.
