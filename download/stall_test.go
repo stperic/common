@@ -127,3 +127,18 @@ func TestStallReaderCloseWaitsForCleanup(t *testing.T) {
 	require.NoError(t, <-first)
 	require.NoError(t, <-second)
 }
+
+// An idle guard can expire before its first Read, including while a caller waits for headers.
+func TestStallReaderExpiresBeforeFirstRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, writer := io.Pipe()
+		defer func() { _ = writer.Close() }()
+		guard := NewStallReader(reader)
+		defer func() { _ = guard.Close() }()
+		time.Sleep(BodyStallTimeout)
+		_, err := writer.Write([]byte("a"))
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+		_, err = guard.Read(make([]byte, 1))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+}

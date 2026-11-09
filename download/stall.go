@@ -25,7 +25,9 @@ type stallReader struct {
 // NewStallReader closes a stalled HTTP body to unblock Read. Call Close on exit.
 func NewStallReader(body io.ReadCloser) io.ReadCloser {
 	r := &stallReader{ReadCloser: body, lastData: time.Now()}
+	r.mu.Lock()
 	r.timer = time.AfterFunc(BodyStallTimeout, r.expire)
+	r.mu.Unlock()
 	return r
 }
 
