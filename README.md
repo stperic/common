@@ -12,6 +12,10 @@ The initial packages handle installation and release delivery, extracted from zz
 | `install` | Process locks, immutable staging, symlink activation and error restoration | Prefix ownership, binary set, history, service and database lifecycle |
 | `release` | Deterministic packaging, sorted checksums, cosign signing and verification | Native/cgo builds, tool pins, release job and publication |
 | [`mcp`](mcp/README.md) | MCP schemas, structured errors/results, server configuration, stdio and HTTP transport | Tools, routing, authorization, domain error bodies and summaries |
+| [`mcp/oauth`](mcp/oauth/README.md) | HTTP OAuth and browser-session mechanisms, resource-bound grants, expiry, revocation and ownership checks | Identity verification, live permission policy, registered resources and page rendering |
+| [`secrets`](secrets/README.md) | Encrypted versioned records, external key loading, rotation, explicit ownership modes and safe metadata | Field schema, access policy, endpoint binding, activation, backup custody and key provisioning |
+| [`atomicfile`](atomicfile/README.md) | Durable single-file replacement and exclusive file ownership | Directory ownership, filesystem policy and transactions spanning several resources |
+| [`httpclient`](httpclient/README.md) | Same-origin redirect protection for headers and request bodies | Initial destination trust, TLS policy and unsigned CDN download handling |
 
 The MCP implementation and tests moved from the local `zzmcp` module. zztrace and zzRouter use this package; the original repository retains historical source and trace evidence. The owner selected Apache-2.0 for the MCP component on 2026-10-18. The root license covers this module, with the original zzRouter attribution preserved in NOTICE. Repository visibility is private; source and release access require authorization even though recipients receive Apache-2.0 rights.
 
