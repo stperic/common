@@ -16,7 +16,7 @@ var ErrPostRenameDurability = errors.New("post-rename parent directory fsync ski
 // A post-rename error means the new content is already visible. On Windows,
 // permissions must be enforced by directory ACLs, not the mode argument.
 func WriteFile(path string, data []byte, perm os.FileMode) error {
-	return atomicWriteFileWithRename(path, data, perm, os.Rename)
+	return atomicWriteFileWithRename(path, data, perm, replaceFile)
 }
 
 func atomicWriteFileWithRename(path string, data []byte, perm os.FileMode, rename func(string, string) error) error {
