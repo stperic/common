@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -54,6 +55,7 @@ type Options[B comparable] struct {
 	Issuer       string
 	StatePath    string
 	Resources    []Resource
+	OwnedClients map[string]OwnedClient
 	Authenticate func(context.Context, string) (B, error)
 	Resolve      func(context.Context, B) (IdentityView, error)
 	Authorize    func(context.Context, B, Resource) error
@@ -87,6 +89,7 @@ func New[B comparable](opts Options[B]) (*Server[B], error) {
 		return nil, fmt.Errorf("create browser proof key: %w", err)
 	}
 	opts.Resources = append([]Resource(nil), opts.Resources...)
+	opts.OwnedClients = maps.Clone(opts.OwnedClients)
 	if err := os.MkdirAll(filepath.Dir(opts.StatePath), 0700); err != nil {
 		return nil, fmt.Errorf("create OAuth state directory: %w", err)
 	}
@@ -100,6 +103,10 @@ func New[B comparable](opts Options[B]) (*Server[B], error) {
 		return nil, err
 	}
 	s := &Server[B]{csrfKey: csrfKey, fileLock: lock, opts: opts, store: st, pending: map[string]pendingRequest{}, fetchClient: metadataClient(), fetchSlots: make(chan struct{}, 4)}
+	if err := s.reconcileOwnedClients(); err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
 	m := manage.NewDefaultManager()
 	m.MapClientStorage(s)
 	m.MapTokenStorage(st)
@@ -110,7 +117,7 @@ func New[B comparable](opts Options[B]) (*Server[B], error) {
 	m.SetRefreshTokenCfg(&manage.RefreshingConfig{AccessTokenExp: accessTTL, IsGenerateRefresh: true, IsRemoveAccess: true, IsRemoveRefreshing: true})
 	m.SetValidateURIHandler(func(id, redirect string) error {
 		c := st.state.Clients[id]
-		if c == nil || !validRedirect(c.Redirects, redirect) {
+		if c == nil || !validClientRedirect(c, redirect) {
 			return oautherrors.ErrInvalidRedirectURI
 		}
 		return nil
@@ -151,7 +158,7 @@ func (s *Server[B]) Authenticate(ctx context.Context, raw, audience string) (B, 
 	}
 	g := s.store.state.Grants[ti.GetUserID()]
 	resource, ok := s.resource(audience)
-	if !ok || g == nil || g.Resource != audience || g.Scope != resource.Scope || !time.Now().UTC().Before(g.ExpiresAt) {
+	if !ok || g == nil || g.Resource != audience || g.Scope != resource.Scope || !s.clientResourceAllowed(g.ClientID, audience) || !time.Now().UTC().Before(g.ExpiresAt) {
 		return zero, oautherrors.ErrInvalidAccessToken
 	}
 	if _, err := s.opts.Resolve(ctx, g.Identity); err != nil {
@@ -337,7 +344,7 @@ func (s *Server[B]) token(w http.ResponseWriter, r *http.Request) {
 	g := s.store.state.Grants[ti.GetUserID()]
 	// Only an omitted refresh resource retains the grant's original audience.
 	checkResource := gt != oauth2.Refreshing || len(r.PostForm["resource"]) != 0
-	if g == nil || g.ClientID != tgr.ClientID || checkResource && (len(r.PostForm["resource"]) != 1 || g.Resource != r.PostForm.Get("resource")) || !time.Now().UTC().Before(g.ExpiresAt) {
+	if g == nil || g.ClientID != tgr.ClientID || !s.clientResourceAllowed(g.ClientID, g.Resource) || checkResource && (len(r.PostForm["resource"]) != 1 || g.Resource != r.PostForm.Get("resource")) || !time.Now().UTC().Before(g.ExpiresAt) {
 		oauthError(w, 400, "invalid_grant", "Client or resource does not match authorization.")
 		return
 	}

@@ -39,6 +39,8 @@ const (
 )
 
 type client struct {
+	Owner      string    `json:"owner,omitempty"`
+	Resource   string    `json:"owned_resource,omitempty"`
 	ID         string    `json:"client_id"`
 	Name       string    `json:"client_name"`
 	Redirects  []string  `json:"redirect_uris"`
@@ -222,7 +224,7 @@ func (s *store[B]) prune() {
 			continue
 		}
 		activeUntil := activeClients[k]
-		if strings.HasPrefix(c.ID, "client_") {
+		if strings.HasPrefix(c.ID, "client_") || c.Owner != "" {
 			if !activeUntil.IsZero() && (c.ExpiresAt.IsZero() || c.ExpiresAt.Before(activeUntil)) {
 				c.ExpiresAt = activeUntil
 			} else if c.ExpiresAt.IsZero() {

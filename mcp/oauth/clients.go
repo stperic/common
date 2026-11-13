@@ -85,6 +85,25 @@ func validRedirect(registered []string, raw string) bool {
 	}
 	return false
 }
+
+func validClientRedirect(c *client, raw string) bool {
+	if c.Owner != "" {
+		return len(c.Redirects) == 1 && c.Redirects[0] == raw
+	}
+	return validRedirect(c.Redirects, raw)
+}
+
+// Public metadata cannot assign persisted ownership or lifecycle authority.
+type clientMetadata struct {
+	ID         string   `json:"client_id"`
+	Name       string   `json:"client_name"`
+	Redirects  []string `json:"redirect_uris"`
+	AuthMethod string   `json:"token_endpoint_auth_method"`
+}
+
+func (m clientMetadata) client() *client {
+	return &client{ID: m.ID, Name: m.Name, Redirects: m.Redirects, AuthMethod: m.AuthMethod}
+}
 func validateClient(c *client) bool {
 	if len(c.Name) == 0 || len(c.Name) > 200 || len(c.Redirects) == 0 || len(c.Redirects) > 10 || c.AuthMethod != "" && c.AuthMethod != "none" {
 		return false
@@ -115,16 +134,17 @@ func (s *Server[B]) register(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 429, "temporarily_unavailable", "Client registration limit reached.")
 		return
 	}
-	var c client
-	if err := json.NewDecoder(r.Body).Decode(&c); err != nil || !validateClient(&c) {
+	var metadata clientMetadata
+	if err := json.NewDecoder(r.Body).Decode(&metadata); err != nil || !validateClient(metadata.client()) {
 		oauthError(w, 400, "invalid_client_metadata", "Use a client name, public authentication and exact HTTPS or loopback callback URLs.")
 		return
 	}
+	c := metadata.client()
 	c.ID = randomToken("client_")
 	c.AuthMethod = "none"
 	c.CreatedAt = time.Now().UTC()
 	c.ExpiresAt = time.Now().UTC().Add(clientTTL)
-	if !clientWithinBudget(&c) {
+	if !clientWithinBudget(c) {
 		oauthError(w, 400, "invalid_client_metadata", "Client metadata exceeds the stored size limit.")
 		return
 	}
@@ -132,7 +152,7 @@ func (s *Server[B]) register(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 429, "temporarily_unavailable", "Client registration limit reached.")
 		return
 	}
-	s.store.state.Clients[c.ID] = &c
+	s.store.state.Clients[c.ID] = c
 	if !s.commit(w) {
 		return
 	}
@@ -143,7 +163,7 @@ func (s *Server[B]) register(w http.ResponseWriter, r *http.Request) {
 // Server.mu covers every library call.
 func (s *Server[B]) GetByID(_ context.Context, id string) (oauth2.ClientInfo, error) {
 	c := s.store.state.Clients[id]
-	if c == nil {
+	if c == nil || c.Owner != "" && !s.matchesOwnedClient(c) || strings.HasPrefix(id, ownedClientPrefix) && c.Owner == "" {
 		return nil, oautherrors.ErrInvalidClient
 	}
 	return c, nil
@@ -162,6 +182,9 @@ func (s *Server[B]) ensureClient(ctx context.Context, id string) error {
 	s.mu.Unlock()
 	if cached {
 		return nil
+	}
+	if strings.HasPrefix(id, ownedClientPrefix) {
+		return oautherrors.ErrInvalidClient
 	}
 	if full {
 		return oautherrors.ErrInvalidClient
@@ -212,15 +235,16 @@ func (s *Server[B]) fetchMetadata(ctx context.Context, id string) (*client, erro
 	if err != nil || len(data) > 32<<10 {
 		return nil, oautherrors.ErrInvalidClient
 	}
-	var c client
-	if json.Unmarshal(data, &c) != nil || c.ID != id || !validateClient(&c) {
+	var metadata clientMetadata
+	if json.Unmarshal(data, &metadata) != nil || metadata.ID != id || !validateClient(metadata.client()) {
 		return nil, oautherrors.ErrInvalidClient
 	}
+	c := metadata.client()
 	c.AuthMethod = "none"
 	c.CreatedAt = time.Now().UTC()
 	c.ExpiresAt = time.Now().UTC().Add(time.Hour)
-	if !clientWithinBudget(&c) {
+	if !clientWithinBudget(c) {
 		return nil, oautherrors.ErrInvalidClient
 	}
-	return &c, nil
+	return c, nil
 }

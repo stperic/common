@@ -104,6 +104,9 @@ func validateOptions[B comparable](opts Options[B]) error {
 	if len(opts.Resources) == 0 {
 		return fmt.Errorf("OAuth requires at least one resource")
 	}
+	if err := validateOwnedClients(opts.Issuer, opts.Resources, opts.OwnedClients); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, resource := range opts.Resources {
 		if !strings.HasPrefix(resource.Path, "/") || strings.HasPrefix(resource.Path, "//") || strings.ContainsAny(resource.Path, "?#%\\") || path.Clean(resource.Path) != resource.Path || seen[resource.Path] {

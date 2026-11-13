@@ -94,7 +94,7 @@ func (s *Server[B]) authorize(w http.ResponseWriter, r *http.Request) {
 	// Store only the effective resource permission; refresh is separately managed.
 	q.Set("scope", scope)
 	c := s.store.state.Clients[req.ClientID]
-	if c == nil || !validRedirect(c.Redirects, req.RedirectURI) {
+	if c == nil || !validClientRedirect(c, req.RedirectURI) || !s.clientResourceAllowed(req.ClientID, q.Get("resource")) {
 		oauthError(w, 400, "invalid_client", "The client or callback could not be validated.")
 		return
 	}
@@ -118,6 +118,10 @@ func (s *Server[B]) approve(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.pending[digest(id)]
 	if !ok || p.Browser != digest(r.PostForm.Get("csrf")) || !time.Now().UTC().Before(p.ExpiresAt) {
 		oauthError(w, 400, "invalid_request", "Authorization expired. Start the connection again.")
+		return
+	}
+	if !s.clientResourceAllowed(p.Query.Get("client_id"), p.Query.Get("resource")) {
+		oauthError(w, 400, "invalid_client", "The client is no longer authorized.")
 		return
 	}
 	if r.PostForm.Get("action") == "deny" {

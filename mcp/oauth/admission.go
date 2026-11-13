@@ -111,6 +111,9 @@ func (s *Server[B]) inactiveClient() (string, bool) {
 		if candidate == nil {
 			return id, true
 		}
+		if candidate.Owner != "" {
+			continue
+		}
 		if oldest == "" || candidate.CreatedAt.Before(s.store.state.Clients[oldest].CreatedAt) || candidate.CreatedAt.Equal(s.store.state.Clients[oldest].CreatedAt) && id < oldest {
 			oldest = id
 		}
