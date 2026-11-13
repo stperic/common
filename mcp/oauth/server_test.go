@@ -15,9 +15,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"errors"
@@ -173,7 +176,9 @@ func TestBrowserOAuthLifecycle(t *testing.T) {
 	}
 	info, err := os.Stat(opts.StatePath)
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	}
 	require.NoError(t, s.Close())
 	restarted, err := New(opts)
 	require.NoError(t, err)
@@ -293,6 +298,42 @@ func TestOAuthClientMetadataAndIssuerDiscovery(t *testing.T) {
 	_, err := publicDial(t.Context(), "tcp", "127.0.0.1:1")
 	require.Error(t, err)
 }
+
+func TestOAuthDiscoverySelectsPublicClientRevocation(t *testing.T) {
+	s, _ := authority(t)
+	id := registered(t, s)
+	form, _ := authorization(t, s, id, loginKey, testIssuer+AdminPath)
+	access, refresh := tokens(t, request(s, http.MethodPost, "/oauth/token", form, nil))
+	discovery := request(s, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil)
+	require.Equal(t, http.StatusOK, discovery.Code)
+	var metadata struct {
+		Endpoint string   `json:"revocation_endpoint"`
+		Methods  []string `json:"revocation_endpoint_auth_methods_supported"`
+	}
+	require.NoError(t, json.Unmarshal(discovery.Body.Bytes(), &metadata))
+	method := "client_secret_basic" // RFC 8414's default when the field is absent.
+	if len(metadata.Methods) != 0 {
+		method = metadata.Methods[0]
+	}
+	revocation := url.Values{"token": {refresh}}
+	if method == "none" {
+		revocation.Set("client_id", id)
+	}
+	req := httptest.NewRequest(http.MethodPost, metadata.Endpoint, strings.NewReader(revocation.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if method == "client_secret_basic" {
+		req.SetBasicAuth(id, "")
+	}
+	response := httptest.NewRecorder()
+	s.ServeHTTP(response, req)
+	require.Equal(t, http.StatusOK, response.Code)
+	_, err := s.Authenticate(t.Context(), access, testIssuer+AdminPath)
+	require.Error(t, err, "discovery-selected revocation must retire the grant, not return a successful no-op")
+	refreshed := request(s, http.MethodPost, "/oauth/token", url.Values{"grant_type": {"refresh_token"}, "client_id": {id}, "refresh_token": {refresh}}, nil)
+	require.Equal(t, http.StatusBadRequest, refreshed.Code)
+	require.Equal(t, []string{"none"}, metadata.Methods)
+}
+
 func TestOAuthPKCEAndBrowserRevocation(t *testing.T) {
 	s, _ := authority(t)
 	id := registered(t, s)
@@ -390,6 +431,84 @@ func (b *blockedBody) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 func (*blockedBody) Close() error { return nil }
+
+func TestOAuthMultipartGETDoesNotReadBodyOrBlockOtherRequests(t *testing.T) {
+	s, _ := authority(t)
+	id := registered(t, s)
+	form, _ := authorization(t, s, id, loginKey, testIssuer+AdminPath)
+	access, _ := tokens(t, request(s, http.MethodPost, "/oauth/token", form, nil))
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseBody := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseBody()
+	query := consentQuery(id, testIssuer+AdminPath).Encode()
+	req := httptest.NewRequest(http.MethodGet, testIssuer+"/oauth/authorize?"+query, nil)
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=stalled")
+	req.Body = &blockedBody{started: started, release: release}
+	response, done := httptest.NewRecorder(), make(chan struct{})
+	go func() { defer close(done); s.ServeHTTP(response, req) }()
+	select {
+	case <-started:
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("authorization never entered its request handling")
+	}
+	var authErr error
+	var ordinary *httptest.ResponseRecorder
+	authDone, ordinaryDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(authDone)
+		_, authErr = s.Authenticate(t.Context(), access, testIssuer+AdminPath)
+	}()
+	go func() {
+		defer close(ordinaryDone)
+		ordinary = request(s, http.MethodGet, "/oauth/authorize?"+query, nil, nil)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	authProgress, ordinaryProgress := false, false
+	select {
+	case <-authDone:
+		authProgress = true
+	case <-ctx.Done():
+	}
+	select {
+	case <-ordinaryDone:
+		ordinaryProgress = true
+	case <-ctx.Done():
+	}
+	releaseBody()
+	<-done
+	<-authDone
+	<-ordinaryDone
+	require.True(t, authProgress && ordinaryProgress, "requests must progress before body release: authentication=%t, ordinary OAuth=%t", authProgress, ordinaryProgress)
+	require.NoError(t, authErr)
+	require.Equal(t, http.StatusOK, ordinary.Code)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	select {
+	case <-started:
+		t.Fatal("GET authorization must use URL parameters without reading its body")
+	default:
+	}
+}
+
+func TestOAuthGETAuthorizationRejectsInvalidQueryBeforeFormLookup(t *testing.T) {
+	s, _ := authority(t)
+	id := registered(t, s)
+	query := consentQuery(id, testIssuer+AdminPath).Encode()
+	for _, suffix := range []string{"&client_id=" + id, "&state=%zz"} {
+		response := request(s, http.MethodGet, "/oauth/authorize?"+query+suffix, nil, nil)
+		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	}
+	require.Empty(t, s.pending)
+	req := httptest.NewRequest(http.MethodGet, testIssuer+"/oauth/authorize?"+query, nil)
+	req.Form = url.Values{"response_type": {"token"}}
+	req.PostForm = req.Form
+	response := httptest.NewRecorder()
+	s.ServeHTTP(response, req)
+	require.Equal(t, http.StatusOK, response.Code, "GET authorization must use the URL query, even after unrelated form parsing")
+}
+
 func TestOAuthSlowInputDoesNotBlockAuthentication(t *testing.T) {
 	for _, kind := range []string{"body", "metadata"} {
 		t.Run(kind, func(t *testing.T) {
@@ -450,7 +569,10 @@ func TestOAuthRefreshHistoryOwnedByConnection(t *testing.T) {
 	_, err := s.Authenticate(t.Context(), secondAccess, testIssuer+AdminPath)
 	require.NoError(t, err)
 	tokens(t, request(s, "POST", "/oauth/token", refreshForm(secondRefresh), nil))
-	require.True(t, s.store.state.Clients[id].ExpiresAt.IsZero())
+	require.False(t, s.store.state.Clients[id].ExpiresAt.IsZero())
+	for _, grant := range s.store.state.Grants {
+		require.False(t, s.store.state.Clients[id].ExpiresAt.Before(grant.ExpiresAt))
+	}
 }
 
 type blockedResponse struct {
@@ -496,7 +618,9 @@ func TestOAuthUntrustedStateBoundsAndCallbackPolicy(t *testing.T) {
 	w := request(s, "GET", "/oauth/authorize?state="+strings.Repeat("x", 9<<10), nil, nil)
 	require.Equal(t, 414, w.Code)
 	for i := range maxEntries {
-		s.store.state.Clients[fmt.Sprint(i)] = &client{ID: fmt.Sprint(i)}
+		id := fmt.Sprint(i)
+		s.store.state.Clients[id] = &client{ID: id}
+		s.pending[id] = pendingRequest{Query: url.Values{"client_id": {id}}, ExpiresAt: time.Now().UTC().Add(requestTTL)}
 	}
 	r := httptest.NewRequest("POST", testIssuer+"/oauth/register", strings.NewReader(`{"client_name":"Overflow","redirect_uris":["http://127.0.0.1/callback"]}`))
 	w = httptest.NewRecorder()
@@ -573,4 +697,135 @@ func TestOAuthHTMLFormOriginPolicy(t *testing.T) {
 	require.Equal(t, http.StatusSeeOther, loggedOut.Code, loggedOut.Body.String())
 	cookies = browserCookies(t, cookies, loggedOut.Result().Cookies())
 	require.NotContains(t, request(s, http.MethodGet, "/oauth/connections", nil, cookies).Body.String(), "Signed in as admin")
+}
+
+func TestProtocolEarlyErrorsPreservePublicCORS(t *testing.T) {
+	for _, endpoint := range []struct {
+		path   string
+		public bool
+	}{
+		{"/oauth/token", true},
+		{"/oauth/register", true},
+		{"/oauth/revoke", true},
+		{"/oauth/authorize", false},
+		{"/oauth/connections", false},
+		{"/oauth/logout", false},
+	} {
+		for _, input := range []string{"malformed", "oversized-body", "oversized-query", "unreadable"} {
+			t.Run(endpoint.path+"/"+input, func(t *testing.T) {
+				s, _ := authority(t)
+				var body io.Reader = strings.NewReader("field=%zz")
+				path, status := endpoint.path, http.StatusBadRequest
+				errorCode := "invalid_request"
+				switch input {
+				case "oversized-body":
+					body = strings.NewReader(strings.Repeat("x", (32<<10)+1))
+				case "oversized-query":
+					path += "?field=" + strings.Repeat("x", 8<<10)
+					status = http.StatusRequestURITooLong
+				case "unreadable":
+					body = iotest.ErrReader(errors.New("test request read failure"))
+				case "malformed":
+					if endpoint.path == "/oauth/register" {
+						body = strings.NewReader(`{"client_name":`)
+						errorCode = "invalid_client_metadata"
+					}
+				}
+				r := httptest.NewRequest(http.MethodPost, testIssuer+path, body)
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				if endpoint.path == "/oauth/register" {
+					r.Header.Set("Content-Type", "application/json")
+				}
+				r.Header.Set("Origin", "https://mcp-client.example")
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, r)
+				require.Equal(t, status, w.Code, w.Body.String())
+				var response map[string]string
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+				require.Equal(t, errorCode, response["error"])
+				if endpoint.public {
+					require.Equal(t, "*", w.Header().Get("Access-Control-Allow-Origin"), "public protocol errors must remain readable to browser clients")
+				} else {
+					require.Empty(t, w.Header().Get("Access-Control-Allow-Origin"), "browser routes must not acquire public protocol CORS")
+				}
+				require.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"))
+				require.Empty(t, w.Result().Cookies())
+			})
+		}
+	}
+}
+
+func TestClosedAuthorizationReportsTemporaryUnavailability(t *testing.T) {
+	s, _ := authority(t)
+	id := registered(t, s)
+	query := consentQuery(id, testIssuer+AdminPath)
+	require.NoError(t, s.Close())
+	w := request(s, http.MethodGet, "/oauth/authorize?"+query.Encode(), nil, nil)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	var response map[string]string
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	require.Equal(t, "temporarily_unavailable", response["error"])
+	require.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
+	require.Empty(t, w.Result().Cookies())
+}
+
+func TestTokenGrantTypeErrorsOverHTTP(t *testing.T) {
+	for _, tt := range []struct {
+		name, form, errorCode string
+		status                int
+		omitClient            bool
+	}{
+		{"missing type", "", "invalid_request", 400, false},
+		{"empty type", "grant_type=", "invalid_request", 400, false},
+		{"unknown type", "grant_type=unknown", "unsupported_grant_type", 400, false},
+		{"client credentials", "grant_type=client_credentials", "unsupported_grant_type", 400, false},
+		{"password", "grant_type=password&username=user&password=credential", "unsupported_grant_type", 400, false},
+		{"JWT bearer", "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=opaque", "unsupported_grant_type", 400, false},
+		{"code missing", "grant_type=authorization_code&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&code_verifier=verifier", "invalid_request", 400, false},
+		{"code invalid", "grant_type=authorization_code&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&code_verifier=verifier&code=unknown", "invalid_grant", 400, false},
+		{"refresh missing", "grant_type=refresh_token", "invalid_request", 400, false},
+		{"refresh invalid", "grant_type=refresh_token&refresh_token=unknown", "invalid_grant", 400, false},
+		{"client missing", "grant_type=refresh_token&refresh_token=unknown", "invalid_client", 401, true},
+		{"duplicate type", "grant_type=authorization_code&grant_type=client_credentials", "invalid_request", 400, false},
+		{"malformed form", "grant_type=refresh_token&refresh_token=%zz", "invalid_request", 400, false},
+		{"malformed unsupported form", "grant_type=client_credentials&extra=%zz", "invalid_request", 400, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := authority(t)
+			id := registered(t, s)
+			before, err := json.Marshal(s.store.state)
+			require.NoError(t, err)
+			committed := append([]byte(nil), s.store.committed...)
+			var writes atomic.Int64
+			s.store.writeFile = func(string, []byte, os.FileMode) error {
+				writes.Add(1)
+				return errors.New("unexpected rejected-token persistence")
+			}
+			server := httptest.NewServer(s)
+			t.Cleanup(server.Close)
+			form := tt.form
+			if !tt.omitClient {
+				form += "&client_id=" + url.QueryEscape(id)
+			}
+			response, err := server.Client().Post(server.URL+"/oauth/token", "application/x-www-form-urlencoded", strings.NewReader(form))
+			require.NoError(t, err)
+			defer response.Body.Close()
+			data, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			require.Equal(t, tt.status, response.StatusCode, string(data))
+			var protocolError map[string]any
+			require.NoError(t, json.Unmarshal(data, &protocolError))
+			require.Equal(t, tt.errorCode, protocolError["error"])
+			require.Equal(t, "*", response.Header.Get("Access-Control-Allow-Origin"))
+			require.Empty(t, response.Cookies())
+			require.Zero(t, writes.Load())
+			s.mu.Lock()
+			after, encodeErr := json.Marshal(s.store.state)
+			afterCommitted := append([]byte(nil), s.store.committed...)
+			s.mu.Unlock()
+			require.NoError(t, encodeErr)
+			require.JSONEq(t, string(before), string(after), "rejected requests must not mutate authority")
+			require.Equal(t, committed, afterCommitted)
+		})
+	}
 }

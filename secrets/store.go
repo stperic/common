@@ -68,7 +68,7 @@ type Record struct {
 type Metadata struct {
 	Mode      Mode      `json:"mode"`
 	Revision  uint64    `json:"revision"`
-	UpdatedAt time.Time `json:"updated_at,omitempty"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
 	Fields    []string  `json:"fields"`
 }
 

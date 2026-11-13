@@ -44,6 +44,11 @@ func TestStoreRestartOwnershipAndRedaction(t *testing.T) {
 	before, err := s.Snapshot("provider/openai")
 	require.NoError(t, err)
 	require.Equal(t, External, before.Mode)
+	for _, v := range []any{before.Metadata(), before} {
+		data, err := json.Marshal(v)
+		require.NoError(t, err)
+		require.NotContains(t, string(data), `"updated_at"`, "an external credential with no local record has no update time")
+	}
 	values := map[string]string{"api_key": "test-provider-secret-value", "endpoint": "https://example.invalid"}
 	meta, err := s.Replace(t.Context(), "provider/openai", 0, values)
 	require.NoError(t, err)
@@ -60,6 +65,8 @@ func TestStoreRestartOwnershipAndRedaction(t *testing.T) {
 		data, err := json.Marshal(v)
 		require.NoError(t, err)
 		assert.NotContains(t, string(data), "test-provider-secret-value")
+		assert.Contains(t, string(data), `"updated_at"`)
+		assert.NotContains(t, string(data), "0001-01-01")
 	}
 	assert.NotContains(t, fmt.Sprintf("%+v %#v", record, record), "test-provider-secret-value")
 	data, err := os.ReadFile(path)

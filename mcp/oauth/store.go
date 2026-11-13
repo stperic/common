@@ -10,8 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	oauth2 "github.com/go-oauth2/oauth2/v4"
@@ -25,9 +28,13 @@ const (
 	grantTTL            = 30 * 24 * time.Hour
 	browserTTL          = 12 * time.Hour
 	requestTTL          = 10 * time.Minute
+	clientTTL           = 24 * time.Hour
 	maxEntries          = 1024
 	maxStateBytes       = 64 << 20
-	maxGrants           = 64
+	maxClientStateBytes = 4 << 10
+	maxGrantsPerBinding = 64
+	// At most about 40 MiB of refresh hashes, leaving room under maxStateBytes.
+	maxGrants           = 2 * maxGrantsPerBinding
 	maxRefreshRotations = 4096
 )
 
@@ -36,6 +43,7 @@ type client struct {
 	Name       string    `json:"client_name"`
 	Redirects  []string  `json:"redirect_uris"`
 	AuthMethod string    `json:"token_endpoint_auth_method"`
+	CreatedAt  time.Time `json:"created_at,omitzero"`
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
@@ -71,10 +79,11 @@ type store[B comparable] struct {
 	state     state[B]
 	path      string
 	committed []byte
+	writeFile func(string, []byte, os.FileMode) error
 }
 
 func newStore[B comparable](path string) (*store[B], error) {
-	s := &store[B]{path: path, state: state[B]{Clients: map[string]*client{}, Grants: map[string]*grant[B]{}, Tokens: map[string]*models.Token{}, UsedRefresh: map[string]map[string]struct{}{}, Sessions: map[string]browserSession[B]{}}}
+	s := &store[B]{path: path, writeFile: atomicfile.WriteFile, state: state[B]{Clients: map[string]*client{}, Grants: map[string]*grant[B]{}, Tokens: map[string]*models.Token{}, UsedRefresh: map[string]map[string]struct{}{}, Sessions: map[string]browserSession[B]{}}}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		s.committed, _ = json.Marshal(s.state)
@@ -97,16 +106,28 @@ func newStore[B comparable](path string) (*store[B], error) {
 	if s.state.Clients == nil || s.state.Grants == nil || s.state.Tokens == nil || s.state.UsedRefresh == nil || s.state.Sessions == nil {
 		return nil, fmt.Errorf("incomplete OAuth state")
 	}
-	s.committed = append([]byte(nil), data...)
 	s.prune()
+	// Pending consent is process-local and cannot exist during startup. Retire
+	// oversized legacy metadata only when no surviving token family needs it.
+	activeClients := make(map[string]bool)
+	for _, g := range s.state.Grants {
+		activeClients[g.ClientID] = true
+	}
+	for id, c := range s.state.Clients {
+		if !activeClients[id] && !clientWithinBudget(c) {
+			delete(s.state.Clients, id)
+		}
+	}
+	s.committed, err = json.Marshal(s.state)
+	if err != nil {
+		return nil, fmt.Errorf("encode normalized OAuth state: %w", err)
+	}
 	return s, nil
 }
 func (s *store[B]) save() (saveErr error) {
 	defer func() {
-		if saveErr != nil && !errors.Is(saveErr, atomicfile.ErrPostRenameDurability) {
-			var restored state[B]
-			_ = json.Unmarshal(s.committed, &restored)
-			s.state = restored
+		if saveErr != nil {
+			s.restore()
 		}
 	}()
 	s.prune()
@@ -120,15 +141,45 @@ func (s *store[B]) save() (saveErr error) {
 	if err = os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 		return fmt.Errorf("create OAuth state directory: %w", err)
 	}
-	if err = atomicfile.WriteFile(s.path, data, 0600); err != nil {
+	if err = s.writeFile(s.path, data, 0600); err != nil {
 		if errors.Is(err, atomicfile.ErrPostRenameDurability) {
 			s.committed = append([]byte(nil), data...)
+			slog.Warn("OAuth state committed with uncertain directory durability", "error", err)
+			return nil
 		}
 		return fmt.Errorf("persist OAuth state: %w", err)
 	}
 	s.committed = append([]byte(nil), data...)
 	return nil
 }
+
+func (s *store[B]) restore() {
+	var restored state[B]
+	_ = json.Unmarshal(s.committed, &restored)
+	s.state = restored
+}
+
+// approvalCheckpoint preserves validated metadata fetched since the last save.
+// Approval changes map membership and client expiry, but never mutates existing
+// grants, tokens or refresh-history sets. Copy the mutable client records too.
+func (s *store[B]) approvalCheckpoint() state[B] {
+	checkpoint := state[B]{
+		Clients:     maps.Clone(s.state.Clients),
+		Grants:      maps.Clone(s.state.Grants),
+		Tokens:      maps.Clone(s.state.Tokens),
+		UsedRefresh: maps.Clone(s.state.UsedRefresh),
+		Sessions:    maps.Clone(s.state.Sessions),
+	}
+	for id, c := range checkpoint.Clients {
+		if c != nil {
+			copy := *c
+			copy.Redirects = append([]string(nil), c.Redirects...)
+			checkpoint.Clients[id] = &copy
+		}
+	}
+	return checkpoint
+}
+
 func (s *store[B]) prune() {
 	now := time.Now().UTC()
 	for id, g := range s.state.Grants {
@@ -136,9 +187,17 @@ func (s *store[B]) prune() {
 			delete(s.state.Grants, id)
 		}
 	}
+	liveGrants := map[string]bool{}
 	for k, t := range s.state.Tokens {
-		if t == nil || s.state.Grants[t.UserID] == nil || t.Code != "" && !now.Before(t.CodeCreateAt.Add(t.CodeExpiresIn)) {
+		if t == nil || s.state.Grants[t.UserID] == nil || !tokenLive(k, t, now) {
 			delete(s.state.Tokens, k)
+			continue
+		}
+		liveGrants[t.UserID] = true
+	}
+	for id := range s.state.Grants {
+		if !liveGrants[id] {
+			delete(s.state.Grants, id)
 		}
 	}
 	for id := range s.state.UsedRefresh {
@@ -151,15 +210,53 @@ func (s *store[B]) prune() {
 			delete(s.state.Sessions, k)
 		}
 	}
-	activeClients := map[string]bool{}
+	activeClients := map[string]time.Time{}
 	for _, g := range s.state.Grants {
-		activeClients[g.ClientID] = true
+		if g.ExpiresAt.After(activeClients[g.ClientID]) {
+			activeClients[g.ClientID] = g.ExpiresAt
+		}
 	}
 	for k, c := range s.state.Clients {
-		if c == nil || !activeClients[k] && !c.ExpiresAt.IsZero() && !now.Before(c.ExpiresAt) {
+		if c == nil {
+			delete(s.state.Clients, k)
+			continue
+		}
+		activeUntil := activeClients[k]
+		if strings.HasPrefix(c.ID, "client_") {
+			if !activeUntil.IsZero() && (c.ExpiresAt.IsZero() || c.ExpiresAt.Before(activeUntil)) {
+				c.ExpiresAt = activeUntil
+			} else if c.ExpiresAt.IsZero() {
+				// Give legacy permanent registrations a finite reconnect window.
+				c.ExpiresAt = now.Add(clientTTL)
+			}
+		}
+		if activeUntil.IsZero() && !c.ExpiresAt.IsZero() && !now.Before(c.ExpiresAt) {
 			delete(s.state.Clients, k)
 		}
 	}
+}
+
+func tokenLive(key string, token *models.Token, now time.Time) bool {
+	switch {
+	case strings.HasPrefix(key, "c:"):
+		return token.Code != "" && now.Before(token.CodeCreateAt.Add(token.CodeExpiresIn))
+	case strings.HasPrefix(key, "a:"):
+		return token.Access != "" && now.Before(token.AccessCreateAt.Add(token.AccessExpiresIn))
+	case strings.HasPrefix(key, "r:"):
+		return token.Refresh != "" && now.Before(token.RefreshCreateAt.Add(token.RefreshExpiresIn))
+	default:
+		return false
+	}
+}
+
+func (s *store[B]) grantCount(binding B) int {
+	count := 0
+	for _, g := range s.state.Grants {
+		if g.Identity == binding {
+			count++
+		}
+	}
+	return count
 }
 func digest(raw string) string {
 	d := sha256.Sum256([]byte(raw))

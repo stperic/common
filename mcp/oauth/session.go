@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -27,7 +28,7 @@ var (
 type SessionInfo struct {
 	Authenticated bool      `json:"authenticated"`
 	CSRF          string    `json:"csrf"`
-	ExpiresAt     time.Time `json:"expires_at,omitempty"`
+	ExpiresAt     time.Time `json:"expires_at,omitzero"`
 }
 
 func cookieValue(r *http.Request, name string) (string, error) {
@@ -94,7 +95,7 @@ func (s *Server[B]) BrowserSession(ctx context.Context, r *http.Request) (B, Ses
 	return s.session(ctx, r)
 }
 
-// Bootstrap returns CSRF/bootstrap state and migrates a verified loopback legacy cookie.
+// Bootstrap returns session metadata and a CSRF proof without reissuing the session.
 // It deliberately does not authenticate a request for a consumer's application.
 func (s *Server[B]) Bootstrap(ctx context.Context, w http.ResponseWriter, r *http.Request) (SessionInfo, error) {
 	s.mu.Lock()
@@ -104,16 +105,7 @@ func (s *Server[B]) Bootstrap(ctx context.Context, w http.ResponseWriter, r *htt
 		return SessionInfo{}, err
 	}
 	info.CSRF = s.csrf(w, r)
-	if info.Authenticated {
-		s.promoteSession(w, r)
-	}
 	return info, nil
-}
-
-func (s *Server[B]) promoteSession(w http.ResponseWriter, r *http.Request) {
-	if raw, err := cookieValue(r, s.opts.Browser.SessionCookie); err == nil {
-		s.cookie(w, s.opts.Browser.SessionCookie, raw, 0)
-	}
 }
 
 // publishSession changes the browser's authority and proof only after commit.
@@ -126,15 +118,37 @@ func (s *Server[B]) publishSession(w http.ResponseWriter, raw string) string {
 	return s.rotateCSRF(w, raw)
 }
 
-func (s *Server[B]) createSession(ctx context.Context, binding B) (B, string, error) {
+func (s *Server[B]) createSession(ctx context.Context, binding B, replaced string) (B, string, error) {
 	if _, err := s.opts.Resolve(ctx, binding); err != nil {
-		return binding, "", err
+		return binding, "", ErrUnauthenticated
 	}
-	if len(s.store.state.Sessions) >= maxEntries {
-		return binding, "", ErrLoginLimited
+	// Replacement frees its own slot before capacity eviction. Keep admission
+	// provisional so a rejected login cannot remove any existing session.
+	sessions := maps.Clone(s.store.state.Sessions)
+	if replaced != "" {
+		delete(sessions, digest(replaced))
+	}
+	for {
+		count, oldest := 0, ""
+		for id, session := range sessions {
+			if session.Identity == binding {
+				count++
+				if oldest == "" || session.ExpiresAt.Before(sessions[oldest].ExpiresAt) {
+					oldest = id
+				}
+			}
+		}
+		if count < maxSessionsPerBinding && len(sessions) < maxEntries {
+			break
+		}
+		if oldest == "" {
+			return binding, "", ErrLoginLimited
+		}
+		delete(sessions, oldest)
 	}
 	raw := randomToken("mcps_")
-	s.store.state.Sessions[digest(raw)] = browserSession[B]{Identity: binding, ExpiresAt: time.Now().UTC().Add(browserTTL)}
+	sessions[digest(raw)] = browserSession[B]{Identity: binding, ExpiresAt: time.Now().UTC().Add(browserTTL)}
+	s.store.state.Sessions = sessions
 	return binding, raw, nil
 }
 
@@ -151,7 +165,7 @@ func (s *Server[B]) Login(ctx context.Context, w http.ResponseWriter, r *http.Re
 	if credential == "" {
 		return SessionInfo{}, ErrUnauthenticated
 	}
-	if !s.loginLimiter.Allow() {
+	if !s.budgets.forPeer(requestPeer(r)).login.Allow() {
 		return SessionInfo{}, ErrLoginLimited
 	}
 	binding, err := s.opts.Authenticate(ctx, credential)
@@ -164,12 +178,9 @@ func (s *Server[B]) Login(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return SessionInfo{}, ErrClosed
 	}
 	s.store.prune()
-	_, raw, err := s.createSession(ctx, binding)
+	old, _ := cookieValue(r, s.opts.Browser.SessionCookie)
+	_, raw, err := s.createSession(ctx, binding, old)
 	if err == nil {
-		// A successful explicit sign-in replaces the current browser session.
-		if old, cookieErr := cookieValue(r, s.opts.Browser.SessionCookie); cookieErr == nil {
-			delete(s.store.state.Sessions, digest(old))
-		}
 		err = s.store.save()
 	}
 	var info SessionInfo

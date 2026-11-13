@@ -39,7 +39,7 @@ Installation directories and staging parents must be owned by the caller. Hold `
 
 The router integration keeps its launcher pairing, legacy layouts, pruning, updater privileges and health confirmation. zztrace manages its two MVP CLI binaries and leaves evidence databases untouched. zzfuse can use the release primitives later; its Compose services, persistent volumes and database migrations remain product code.
 
-Development uses Go 1.26.9 or later:
+Development uses Go 1.26.11 or later:
 
 ```sh
 go test -race ./...
@@ -49,4 +49,4 @@ go build ./...
 
 Consumers set `GOPRIVATE=github.com/stperic/common` and authenticate Git to GitHub with an account or read-only deploy key that can read this repository. This avoids sending private module paths to the public Go proxy and checksum service. CI must keep credentials and private source caches out of public or fork-accessible jobs.
 
-Before merging consumer integration, pin an immutable published module version, remove local sibling directives, and pass clean hosted CI. Product release signing and native installation qualification remain with each product.
+Before merging consumer integration, pin an immutable published module version, verify authenticated access, remove local sibling directives, and pass the required local checks. Batch main-branch publication after local validation, then inspect hosted CI for platform-only failures. Require green hosted CI before an explicitly requested release tag. Product release signing and native installation qualification remain with each product.

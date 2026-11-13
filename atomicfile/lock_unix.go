@@ -10,8 +10,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func lock(f *os.File) error {
-	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+func lock(f *os.File, wait bool) error {
+	flags := unix.LOCK_EX
+	if !wait {
+		flags |= unix.LOCK_NB
+	}
+	err := unix.Flock(int(f.Fd()), flags)
 	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
 		return fmt.Errorf("%w: %w", ErrLocked, err)
 	}

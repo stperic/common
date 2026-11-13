@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stperic/common/atomicfile"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,11 +27,13 @@ func TestLockExcludesConcurrentInstallAndReleasesOnClose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lock")
 	one, err := Lock(path)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = one.Close() })
 	two, err := Lock(path)
 	if two != nil {
 		_ = two.Close()
 	}
-	require.Error(t, err)
+	require.ErrorIs(t, err, atomicfile.ErrLocked)
+	require.Contains(t, err.Error(), "installation")
 	require.NoError(t, one.Close())
 	two, err = Lock(path)
 	require.NoError(t, err)

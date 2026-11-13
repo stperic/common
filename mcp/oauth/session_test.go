@@ -40,6 +40,9 @@ func TestBrowserSessionSecurityAndPersistence(t *testing.T) {
 	s, opts := authority(t)
 	r, bootstrap := bootstrapRequest(t, s)
 	require.False(t, bootstrap.Authenticated)
+	bootstrapJSON, err := json.Marshal(bootstrap)
+	require.NoError(t, err)
+	require.NotContains(t, string(bootstrapJSON), `"expires_at"`, "an anonymous bootstrap has no session expiry")
 	for _, origin := range []string{"", "null", "https://attacker.example"} {
 		bad := r.Clone(t.Context())
 		bad.Header.Set("Origin", origin)
@@ -63,6 +66,8 @@ func TestBrowserSessionSecurityAndPersistence(t *testing.T) {
 	r.Header.Set("X-CSRF-Token", info.CSRF)
 	body, err := json.Marshal(info)
 	require.NoError(t, err)
+	require.Contains(t, string(body), `"expires_at"`)
+	require.NotContains(t, string(body), "0001-01-01")
 	require.NotContains(t, string(body), raw)
 	require.NotContains(t, string(body), loginKey)
 	_, _, err = s.BrowserSession(t.Context(), r)
@@ -84,6 +89,41 @@ func TestBrowserSessionSecurityAndPersistence(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, restarted.Close()) })
 	_, _, err = restarted.BrowserSession(t.Context(), r)
 	require.ErrorIs(t, err, ErrUnauthenticated)
+}
+
+func TestBrowserLoginRejectsIdentityRevokedAfterCredentialCheck(t *testing.T) {
+	s, _ := authority(t)
+	r, _ := bootstrapRequest(t, s)
+	first := httptest.NewRecorder()
+	info, err := s.Login(t.Context(), first, r, loginKey)
+	require.NoError(t, err)
+	replaceBrowserCookies(t, r, first.Result().Cookies())
+	r.Header.Set("X-CSRF-Token", info.CSRF)
+	before := append([]byte(nil), s.store.committed...)
+	authenticate, resolve := s.opts.Authenticate, s.opts.Resolve
+	var revoked atomic.Bool
+	s.opts.Authenticate = func(ctx context.Context, credential string) (testBinding, error) {
+		binding, err := authenticate(ctx, credential)
+		if err == nil {
+			revoked.Store(true) // Credential policy changes before the locked recheck.
+		}
+		return binding, err
+	}
+	s.opts.Resolve = func(ctx context.Context, binding testBinding) (IdentityView, error) {
+		if revoked.Load() {
+			return IdentityView{}, errors.New("consumer credential was revoked")
+		}
+		return resolve(ctx, binding)
+	}
+	response := httptest.NewRecorder()
+	info, err = s.Login(t.Context(), response, r, loginKey)
+	require.ErrorIs(t, err, ErrUnauthenticated)
+	require.False(t, info.Authenticated)
+	require.Empty(t, response.Result().Cookies(), "rejected revalidation must not publish browser authority")
+	require.Equal(t, before, s.store.committed)
+	after, err := json.Marshal(s.store.state)
+	require.NoError(t, err)
+	require.JSONEq(t, string(before), string(after), "failed revalidation must not replace the existing session")
 }
 
 func TestLogoutWritesOnlyForExistingSessions(t *testing.T) {
@@ -164,8 +204,9 @@ func TestBrowserLegacyCookiesAndIndependentBudgets(t *testing.T) {
 	s.opts.Browser.LegacyPath = "/oauth"
 	r, _ := bootstrapRequest(t, s)
 	// Registration exhaustion cannot starve credential authentication.
-	s.registrationLimiter.SetLimit(0)
-	require.True(t, s.registrationLimiter.AllowN(time.Now(), 5))
+	registrationBudget := s.budgets.forPeer(requestPeer(r)).registration
+	registrationBudget.SetLimit(0)
+	require.True(t, registrationBudget.AllowN(time.Now(), 5))
 	w := httptest.NewRecorder()
 	_, err := s.Login(t.Context(), w, r, loginKey)
 	require.NoError(t, err)
@@ -177,11 +218,13 @@ func TestBrowserLegacyCookiesAndIndependentBudgets(t *testing.T) {
 	// A legacy browser sends the same name/value without its Path attribute.
 	legacy := r.Clone(t.Context())
 	replaceBrowserCookies(t, legacy, cookies)
-	promoted := httptest.NewRecorder()
-	info, err := s.Bootstrap(t.Context(), promoted, legacy)
+	read := httptest.NewRecorder()
+	info, err := s.Bootstrap(t.Context(), read, legacy)
 	require.NoError(t, err)
 	require.True(t, info.Authenticated)
-	require.Contains(t, promoted.Header().Values("Set-Cookie"), cookies[1].String())
+	for _, cookie := range read.Result().Cookies() {
+		require.NotEqual(t, s.opts.Browser.SessionCookie, cookie.Name)
+	}
 	legacy.AddCookie(&http.Cookie{Name: s.opts.Browser.SessionCookie, Value: "conflicting-old-path"})
 	_, _, err = s.BrowserSession(t.Context(), legacy)
 	require.ErrorIs(t, err, ErrAmbiguousCookie)
@@ -189,8 +232,9 @@ func TestBrowserLegacyCookiesAndIndependentBudgets(t *testing.T) {
 	require.ErrorIs(t, err, ErrAmbiguousCookie)
 
 	other, _ := authority(t)
-	other.loginLimiter.SetLimit(0)
-	require.True(t, other.loginLimiter.AllowN(time.Now(), 5))
+	loginBudget := other.budgets.forPeer(requestPeer(r)).login
+	loginBudget.SetLimit(0)
+	require.True(t, loginBudget.AllowN(time.Now(), 5))
 	require.NotEmpty(t, registered(t, other))
 }
 
@@ -286,7 +330,7 @@ func TestStripPrivateBrowserCookies(t *testing.T) {
 	require.NotContains(t, strings.Join(header.Values("Cookie"), ";"), "secret")
 }
 
-func TestLegacyIdentityJSONSessionMigration(t *testing.T) {
+func TestLegacyIdentityJSONSessionRead(t *testing.T) {
 	type legacyBinding struct {
 		IsVirtual   bool   `json:"is_virtual"`
 		ID          string `json:"id"`
@@ -323,14 +367,7 @@ func TestLegacyIdentityJSONSessionMigration(t *testing.T) {
 	info, err := s.Bootstrap(t.Context(), w, r)
 	require.NoError(t, err)
 	require.True(t, info.Authenticated)
-	var cleared, root bool
 	for _, cookie := range w.Result().Cookies() {
-		if cookie.Name != "legacy_session" {
-			continue
-		}
-		cleared = cleared || cookie.Path == "/oauth" && cookie.MaxAge == -1
-		root = root || cookie.Path == "/" && cookie.Value == raw
+		require.NotEqual(t, "legacy_session", cookie.Name, "reading legacy state must not reissue its session")
 	}
-	require.True(t, cleared)
-	require.True(t, root)
 }

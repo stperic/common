@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,6 @@ import (
 	oautherrors "github.com/go-oauth2/oauth2/v4/errors"
 	"github.com/go-oauth2/oauth2/v4/manage"
 	oauthserver "github.com/go-oauth2/oauth2/v4/server"
-	"golang.org/x/time/rate"
 
 	"github.com/stperic/common/atomicfile"
 )
@@ -63,19 +63,18 @@ type Options[B comparable] struct {
 
 // Server owns complete serialized OAuth transactions and browser sessions.
 type Server[B comparable] struct {
-	csrfKey             [32]byte
-	fileLock            *os.File
-	closed              bool
-	mu                  sync.Mutex
-	opts                Options[B]
-	store               *store[B]
-	manager             *manage.Manager
-	protocol            *oauthserver.Server
-	pending             map[string]pendingRequest
-	registrationLimiter *rate.Limiter
-	loginLimiter        *rate.Limiter
-	fetchClient         *http.Client
-	fetchSlots          chan struct{}
+	csrfKey     [32]byte
+	fileLock    *os.File
+	closed      bool
+	mu          sync.Mutex
+	opts        Options[B]
+	store       *store[B]
+	manager     *manage.Manager
+	protocol    *oauthserver.Server
+	pending     map[string]pendingRequest
+	budgets     peerBudgets
+	fetchClient *http.Client
+	fetchSlots  chan struct{}
 }
 
 // New constructs an OAuth authority without starting background goroutines.
@@ -100,7 +99,7 @@ func New[B comparable](opts Options[B]) (*Server[B], error) {
 		_ = lock.Close()
 		return nil, err
 	}
-	s := &Server[B]{csrfKey: csrfKey, fileLock: lock, opts: opts, store: st, pending: map[string]pendingRequest{}, registrationLimiter: rate.NewLimiter(rate.Every(time.Second), 5), loginLimiter: rate.NewLimiter(rate.Every(time.Second), 5), fetchClient: metadataClient(), fetchSlots: make(chan struct{}, 4)}
+	s := &Server[B]{csrfKey: csrfKey, fileLock: lock, opts: opts, store: st, pending: map[string]pendingRequest{}, fetchClient: metadataClient(), fetchSlots: make(chan struct{}, 4)}
 	m := manage.NewDefaultManager()
 	m.MapClientStorage(s)
 	m.MapTokenStorage(st)
@@ -209,12 +208,14 @@ func (s *Server[B]) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.metadata(w, r)
 		return
 	}
-	if r.Method == http.MethodOptions && (r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/revoke") {
+	if r.URL.Path == "/oauth/token" || r.URL.Path == "/oauth/register" || r.URL.Path == "/oauth/revoke" {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		w.WriteHeader(http.StatusNoContent)
-		return
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 	if !s.prepare(w, r) {
 		return
@@ -279,10 +280,11 @@ func (s *Server[B]) commit(w http.ResponseWriter) bool {
 	return true
 }
 func (s *Server[B]) protocolError(w http.ResponseWriter, ctx context.Context, err error) {
-	data, status, _ := s.protocol.GetErrorData(ctx, err)
-	if errors.Is(err, oautherrors.ErrInvalidGrant) {
-		status = http.StatusBadRequest
+	if errors.Is(err, oautherrors.ErrInvalidGrant) || errors.Is(err, oautherrors.ErrInvalidRedirectURI) || errors.Is(err, oautherrors.ErrInvalidRefreshToken) || errors.Is(err, oautherrors.ErrExpiredRefreshToken) {
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "Authorization has expired or was revoked.")
+		return
 	}
+	data, status, _ := s.protocol.GetErrorData(ctx, err)
 	if status == 0 {
 		status = http.StatusBadRequest
 	}
@@ -290,7 +292,6 @@ func (s *Server[B]) protocolError(w http.ResponseWriter, ctx context.Context, er
 }
 
 func (s *Server[B]) token(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if err := r.ParseForm(); err != nil || len(r.URL.Query()) != 0 {
 		oauthError(w, 400, "invalid_request", "Invalid token request.")
 		return
@@ -300,6 +301,15 @@ func (s *Server[B]) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, 400, "invalid_request", "Repeated token parameter.")
 			return
 		}
+	}
+	grantType := r.PostForm.Get("grant_type")
+	if grantType == "" {
+		oauthError(w, 400, "invalid_request", "A grant type is required.")
+		return
+	}
+	if !s.protocol.CheckGrantType(oauth2.GrantType(grantType)) {
+		oauthError(w, 400, "unsupported_grant_type", "The OAuth grant type is not supported.")
+		return
 	}
 	gt, tgr, err := s.protocol.ValidationTokenRequest(r)
 	if err != nil {
@@ -374,7 +384,6 @@ func (s *Server[B]) token(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.protocol.GetTokenData(issued))
 }
 func (s *Server[B]) revoke(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if err := r.ParseForm(); err != nil || len(r.URL.Query()) != 0 {
 		oauthError(w, 400, "invalid_request", "Invalid revocation request.")
 		return
@@ -383,8 +392,12 @@ func (s *Server[B]) revoke(w http.ResponseWriter, r *http.Request) {
 	if ti == nil {
 		ti, _ = s.store.GetByAccess(r.Context(), r.Form.Get("token"))
 	}
-	if ti != nil && ti.GetClientID() == r.Form.Get("client_id") {
-		delete(s.store.state.Grants, ti.GetUserID())
+	owner := s.store.usedRefreshOwner(r.Form.Get("token"))
+	if ti != nil {
+		owner = ti.GetUserID()
+	}
+	if grant := s.store.state.Grants[owner]; grant != nil && grant.ClientID == r.Form.Get("client_id") {
+		delete(s.store.state.Grants, owner)
 		if !s.commit(w) {
 			return
 		}
@@ -395,7 +408,7 @@ func (s *Server[B]) revoke(w http.ResponseWriter, r *http.Request) {
 func (s *Server[B]) metadata(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if r.URL.Path == "/.well-known/oauth-authorization-server" {
-		writeJSON(w, 200, map[string]any{"issuer": s.opts.Issuer, "authorization_endpoint": s.opts.Issuer + "/oauth/authorize", "token_endpoint": s.opts.Issuer + "/oauth/token", "registration_endpoint": s.opts.Issuer + "/oauth/register", "revocation_endpoint": s.opts.Issuer + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": s.scopes(), "authorization_response_iss_parameter_supported": true, "client_id_metadata_document_supported": true})
+		writeJSON(w, 200, map[string]any{"issuer": s.opts.Issuer, "authorization_endpoint": s.opts.Issuer + "/oauth/authorize", "token_endpoint": s.opts.Issuer + "/oauth/token", "registration_endpoint": s.opts.Issuer + "/oauth/register", "revocation_endpoint": s.opts.Issuer + "/oauth/revoke", "response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": s.scopes(), "authorization_response_iss_parameter_supported": true, "client_id_metadata_document_supported": true})
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/.well-known/oauth-protected-resource")
@@ -445,15 +458,19 @@ func (s *Server[B]) prepare(w http.ResponseWriter, r *http.Request) bool {
 	}
 	id := ""
 	if r.URL.Path == "/oauth/authorize" && r.Method == http.MethodGet {
-		id = r.URL.Query().Get("client_id")
-	}
-	if r.URL.Path == "/oauth/token" {
-		id = r.PostForm.Get("client_id")
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			oauthError(w, 400, "invalid_request", "Invalid authorization query.")
+			return false
+		}
+		// SDK form lookup must never parse a multipart GET body under the lock.
+		r.Form, r.PostForm = query, url.Values{}
+		id = query.Get("client_id")
 	}
 	if r.Method == http.MethodPost && (r.URL.Path == "/oauth/authorize" || r.URL.Path == "/oauth/connections") && s.validCSRF(r) {
 		if r.PostForm.Get("key") != "" {
 			proof := loginProof[B]{Err: ErrLoginLimited}
-			if s.loginLimiter.Allow() {
+			if s.budgets.forPeer(requestPeer(r)).login.Allow() {
 				proof.Reference, proof.Err = s.opts.Authenticate(r.Context(), r.PostForm.Get("key"))
 			}
 			*r = *r.WithContext(context.WithValue(r.Context(), loginProofKey{}, proof))
@@ -466,7 +483,11 @@ func (s *Server[B]) prepare(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if id != "" {
 		if err := s.ensureClient(r.Context(), id); err != nil {
-			oauthError(w, 400, "invalid_client", "The OAuth client could not be validated.")
+			if errors.Is(err, ErrClosed) {
+				oauthError(w, 503, "temporarily_unavailable", "Authorization server is closed.")
+			} else {
+				oauthError(w, 400, "invalid_client", "The OAuth client could not be validated.")
+			}
 			return false
 		}
 	}
@@ -496,8 +517,8 @@ func (w *transactionResponse) Write(p []byte) (int, error) {
 // Issuer returns the immutable authorization server identifier.
 func (s *Server[B]) Issuer() string { return s.opts.Issuer }
 
-// OwnsAccessToken identifies credentials issued by this authority, even when
-// their grant has expired. A prefix alone never reserves a native API key.
+// OwnsAccessToken identifies retained access-token records issued by this
+// authority. A prefix alone never reserves a native API key.
 func (s *Server[B]) OwnsAccessToken(raw string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

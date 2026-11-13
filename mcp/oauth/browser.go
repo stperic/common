@@ -12,6 +12,7 @@ import (
 type pendingRequest struct {
 	Query     url.Values
 	Browser   string
+	Peer      string
 	ExpiresAt time.Time
 }
 
@@ -51,13 +52,10 @@ func (s *Server[B]) login(r *http.Request) (B, string, error) {
 	if proof.Err != nil {
 		return proof.Reference, "", proof.Err
 	}
-	return s.createSession(r.Context(), proof.Reference)
+	old, _ := cookieValue(r, s.opts.Browser.SessionCookie)
+	return s.createSession(r.Context(), proof.Reference, old)
 }
 func (s *Server[B]) authorize(w http.ResponseWriter, r *http.Request) {
-	if len(s.pending) >= maxEntries {
-		oauthError(w, 429, "temporarily_unavailable", "Too many pending authorizations.")
-		return
-	}
 	q := r.URL.Query()
 	clean := url.Values{}
 	for _, name := range []string{"client_id", "redirect_uri", "response_type", "resource", "code_challenge", "code_challenge_method", "scope", "state"} {
@@ -100,13 +98,15 @@ func (s *Server[B]) authorize(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 400, "invalid_client", "The client or callback could not be validated.")
 		return
 	}
+	peer := requestPeer(r)
+	if !s.reservePendingSlot(peer, req.ClientID) {
+		oauthError(w, 429, "temporarily_unavailable", "Too many pending authorizations from this connection.")
+		return
+	}
 	csrf := s.csrf(w, r)
 	id := randomToken("")
-	s.pending[digest(id)] = pendingRequest{Query: q, Browser: digest(csrf), ExpiresAt: time.Now().UTC().Add(requestTTL)}
+	s.pending[digest(id)] = pendingRequest{Query: q, Browser: digest(csrf), Peer: peer, ExpiresAt: time.Now().UTC().Add(requestTTL)}
 	ref, signed := s.browserIdentity(r)
-	if signed {
-		s.promoteSession(w, r)
-	}
 	s.page(w, Page{Title: "Connect application", Pending: id, CSRF: csrf, Client: c.Name, Resource: q.Get("resource"), Scope: scope, Identity: s.identityLabel(r.Context(), ref, signed), SignedIn: signed, Callback: q.Get("redirect_uri")})
 }
 func (s *Server[B]) approve(w http.ResponseWriter, r *http.Request) {
@@ -125,6 +125,13 @@ func (s *Server[B]) approve(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, p.Query, map[string]string{"error": "access_denied"})
 		return
 	}
+	checkpoint := s.store.approvalCheckpoint()
+	committed := false
+	defer func() {
+		if !committed {
+			s.store.state = checkpoint
+		}
+	}()
 	ref, session, err := s.login(r)
 	if err != nil {
 		s.page(w, Page{Title: "Connect application", Message: "Sign-in failed. Check your key or try again shortly.", Pending: id, CSRF: r.PostForm.Get("csrf"), Client: s.clientName(p.Query.Get("client_id")), Resource: p.Query.Get("resource"), Scope: p.Query.Get("scope"), Callback: p.Query.Get("redirect_uri")})
@@ -135,14 +142,16 @@ func (s *Server[B]) approve(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, 403, "access_denied", "This identity does not have permission for this MCP endpoint.")
 		return
 	}
-	if len(s.store.state.Grants) >= maxGrants {
+	if s.store.grantCount(ref) >= maxGrantsPerBinding || len(s.store.state.Grants) >= maxGrants {
 		oauthError(w, 429, "temporarily_unavailable", "Connection limit reached. Revoke an old connection first.")
 		return
 	}
 	g := &grant[B]{ID: randomToken("grant_"), ClientID: p.Query.Get("client_id"), Resource: p.Query.Get("resource"), Scope: resource.Scope, Identity: ref, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().UTC().Add(grantTTL)}
 	s.store.state.Grants[g.ID] = g
 	if c := s.store.state.Clients[g.ClientID]; c != nil && strings.HasPrefix(c.ID, "client_") {
-		c.ExpiresAt = time.Time{}
+		if c.ExpiresAt.IsZero() || c.ExpiresAt.Before(g.ExpiresAt) {
+			c.ExpiresAt = g.ExpiresAt
+		}
 	}
 	req := r.Clone(r.Context())
 	req.Method = http.MethodGet
@@ -161,10 +170,11 @@ func (s *Server[B]) approve(w http.ResponseWriter, r *http.Request) {
 		s.protocolError(w, r.Context(), err)
 		return
 	}
-	delete(s.pending, digest(id))
 	if !s.commit(w) {
 		return
 	}
+	committed = true
+	delete(s.pending, digest(id))
 	if session != "" {
 		s.publishSession(w, session)
 	}
@@ -190,9 +200,6 @@ func (s *Server[B]) redirect(w http.ResponseWriter, r *http.Request, q url.Value
 }
 func (s *Server[B]) connections(w http.ResponseWriter, r *http.Request) {
 	ref, signed := s.browserIdentity(r)
-	if signed {
-		s.promoteSession(w, r)
-	}
 	data := Page{Title: "Connected clients", CSRF: s.csrf(w, r), SignedIn: signed, Identity: s.identityLabel(r.Context(), ref, signed)}
 	if signed {
 		data.Connections = s.connectionsFor(ref)

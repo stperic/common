@@ -99,9 +99,19 @@ func validateClient(c *client) bool {
 	}
 	return true
 }
+
+// Include the JSON map key and reserve full-width UTC timestamps so expiry
+// extension cannot exceed this budget later. Encoding also counts HTML escapes.
+func clientWithinBudget(c *client) bool {
+	entry := *c
+	entry.CreatedAt = time.Date(9999, time.December, 31, 23, 59, 59, 999999999, time.UTC)
+	entry.ExpiresAt = entry.CreatedAt
+	encoded, err := json.Marshal(map[string]client{entry.ID: entry})
+	return err == nil && len(encoded) <= maxClientStateBytes
+}
+
 func (s *Server[B]) register(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if !s.registrationLimiter.Allow() || len(s.store.state.Clients) >= maxEntries {
+	if !s.budgets.forPeer(requestPeer(r)).registration.Allow() {
 		oauthError(w, 429, "temporarily_unavailable", "Client registration limit reached.")
 		return
 	}
@@ -112,7 +122,16 @@ func (s *Server[B]) register(w http.ResponseWriter, r *http.Request) {
 	}
 	c.ID = randomToken("client_")
 	c.AuthMethod = "none"
-	c.ExpiresAt = time.Now().UTC().Add(24 * time.Hour)
+	c.CreatedAt = time.Now().UTC()
+	c.ExpiresAt = time.Now().UTC().Add(clientTTL)
+	if !clientWithinBudget(&c) {
+		oauthError(w, 400, "invalid_client_metadata", "Client metadata exceeds the stored size limit.")
+		return
+	}
+	if !s.makeClientRoom(c.ID) {
+		oauthError(w, 429, "temporarily_unavailable", "Client registration limit reached.")
+		return
+	}
 	s.store.state.Clients[c.ID] = &c
 	if !s.commit(w) {
 		return
@@ -138,7 +157,8 @@ func (s *Server[B]) ensureClient(ctx context.Context, id string) error {
 	s.store.prune()
 	c := s.store.state.Clients[id]
 	cached := c != nil && (c.ExpiresAt.IsZero() || time.Now().UTC().Before(c.ExpiresAt))
-	full := len(s.store.state.Clients) >= maxEntries && c == nil
+	_, evictable := s.inactiveClient()
+	full := len(s.store.state.Clients) >= maxEntries && c == nil && !evictable
 	s.mu.Unlock()
 	if cached {
 		return nil
@@ -161,8 +181,12 @@ func (s *Server[B]) ensureClient(ctx context.Context, id string) error {
 	if s.closed {
 		return ErrClosed
 	}
-	if len(s.store.state.Clients) >= maxEntries && s.store.state.Clients[id] == nil {
+	s.store.prune()
+	if !s.makeClientRoom(id) {
 		return oautherrors.ErrInvalidClient
+	}
+	if old := s.store.state.Clients[id]; old != nil {
+		c.CreatedAt = old.CreatedAt
 	}
 	s.store.state.Clients[id] = c
 	return nil
@@ -193,6 +217,10 @@ func (s *Server[B]) fetchMetadata(ctx context.Context, id string) (*client, erro
 		return nil, oautherrors.ErrInvalidClient
 	}
 	c.AuthMethod = "none"
+	c.CreatedAt = time.Now().UTC()
 	c.ExpiresAt = time.Now().UTC().Add(time.Hour)
+	if !clientWithinBudget(&c) {
+		return nil, oautherrors.ErrInvalidClient
+	}
 	return &c, nil
 }

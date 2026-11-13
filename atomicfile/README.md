@@ -6,4 +6,6 @@ This is one-file atomic replacement, not a transaction spanning several files. W
 
 `Lock` takes a nonblocking exclusive advisory lock released by closing the returned file or by process exit. The lock file remains on disk. All writers must use the same path, and its parent must be caller-owned. Never unlink a live lock file. `install.Lock` remains a compatible entry point for existing installation consumers.
 
+`LockWait` waits in the operating system for the same exclusive lock. Use it to serialize short synchronous read-modify-write transactions, such as client configuration changes across independent CLI processes. The wait cannot be canceled. Never hold this lock across network calls, prompts, editors or UI lifetime, and always close its file after the transaction. Nonparticipating external writers are outside advisory locking.
+
 The replacement primitive and its regression tests were extracted from zzRouter. Shared OAuth and secret stores use the same implementation and committed-error semantics.
