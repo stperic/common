@@ -69,6 +69,7 @@ type browserSession[B comparable] struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 type state[B comparable] struct {
+	CSRFKey     []byte                         `json:"csrf_key,omitempty"`
 	Clients     map[string]*client             `json:"clients"`
 	Grants      map[string]*grant[B]           `json:"grants"`
 	Tokens      map[string]*models.Token       `json:"tokens"`
@@ -166,6 +167,7 @@ func (s *store[B]) restore() {
 // grants, tokens or refresh-history sets. Copy the mutable client records too.
 func (s *store[B]) approvalCheckpoint() state[B] {
 	checkpoint := state[B]{
+		CSRFKey:     s.state.CSRFKey,
 		Clients:     maps.Clone(s.state.Clients),
 		Grants:      maps.Clone(s.state.Grants),
 		Tokens:      maps.Clone(s.state.Tokens),

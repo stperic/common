@@ -29,7 +29,7 @@ func (s *Server[B]) rotateCSRF(w http.ResponseWriter, session string) string {
 
 func (s *Server[B]) csrfSignature(session, nonce string) string {
 	mac := hmac.New(sha256.New, s.csrfKey[:])
-	_, _ = fmt.Fprintf(mac, "browser-csrf-v1!%d!%s!%d!%s", len(session), session, len(nonce), nonce)
+	_, _ = fmt.Fprintf(mac, "browser-csrf-v2!%d!%s!%d!%s!%d!%s", len(s.opts.Issuer), s.opts.Issuer, len(session), session, len(nonce), nonce)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
