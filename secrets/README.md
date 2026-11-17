@@ -37,3 +37,7 @@ package is imported into this library.
 Authenticate and authorize every mutation. Validate declared fields, bind a credential to its intended endpoint, suppress cross-origin credential redirects, and translate errors without including upstream response bodies. Keep one effective snapshot for endpoint, headers and credential revision. Scope caches by that revision so an old in-flight request cannot populate current authenticated results.
 
 Do not serialize credentials into ordinary config, synchronize them to other machines implicitly, or inject managed values into the process environment. Activation and publication may fail after storage succeeds; report those states honestly. The store promises atomicity for its own encrypted file, not across a product's configuration, catalog or external services.
+
+## Offline validation
+
+`ValidateState(data, key)` authenticates encrypted snapshot bytes and validates their record format using the live store decoder, without opening or locking a store or writing a file. Recovery tools supply a separately held key. This detects damage and a mismatched key; it does not detect rollback to an older valid snapshot or establish who supplied the backup. Consumers own archive custody, limits, installation locking and staged activation.

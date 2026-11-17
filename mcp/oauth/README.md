@@ -71,3 +71,7 @@ State, pending authorizations, live grants, refresh history, client metadata and
 Expired client metadata is refreshed when preparing a new authorization. Token exchange and refresh use the stored client record protected by the approved grant, so a discovery outage or busy metadata fetcher cannot invalidate an existing connection. Token requests perform no metadata network access; their existing client, grant, redirect, PKCE, scope and live identity checks still apply.
 
 Discovery advertises public-client authentication (`none`) for both token exchange and revocation. Revocation sends `client_id` in the form body. On refresh, omit `scope` to retain the grant, or send the resource scope returned by the token endpoint, optionally with `offline_access`. An `invalid_scope` response does not consume the refresh token; retry with the granted scope or omit it.
+
+## Offline validation
+
+`ValidateState[B](data)` checks a bounded persisted snapshot with the same decoder as startup. It neither acquires the live authority lock nor prunes, migrates or writes state. Recovery tools can validate bytes before staging them. It checks structural integrity, not the source of the archive or current consumer permissions. The consumer still owns archive custody, identity/team references, installation locking and activation.
