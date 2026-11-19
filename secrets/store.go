@@ -171,28 +171,43 @@ func (s *Store) load() error {
 	if err != nil {
 		return fmt.Errorf("read credential store: %w", err)
 	}
+	s.state, err = s.decode(data)
+	return err
+}
+
+// ValidateState authenticates a persisted record set without creating files or
+// acquiring a live store's ownership. The caller retains key custody.
+func ValidateState(data, key []byte) error {
+	aead, err := encryption(key)
+	if err != nil {
+		return err
+	}
+	_, err = (&Store{aead: aead}).decode(data)
+	return err
+}
+
+func (s *Store) decode(data []byte) (state, error) {
 	if len(data) > maxStateBytes+s.aead.Overhead()+len(fileHeader) || !strings.HasPrefix(string(data), fileHeader) {
-		return ErrDecrypt
+		return state{}, ErrDecrypt
 	}
 	plain, err := s.aead.Open(nil, nil, data[len(fileHeader):], []byte(fileHeader))
 	if err != nil {
-		return ErrDecrypt
+		return state{}, ErrDecrypt
 	}
 	defer clear(plain)
 	var decoded state
 	if err = json.Unmarshal(plain, &decoded); err != nil {
-		return ErrDecrypt
+		return state{}, ErrDecrypt
 	}
 	if decoded.Version != fileVersion || decoded.Records == nil || len(decoded.Records) > maxRecords || decoded.Writes > maxKeyWrites {
-		return ErrDecrypt
+		return state{}, ErrDecrypt
 	}
 	for id, r := range decoded.Records {
 		if !validName(id) || r.Revision == 0 || r.UpdatedAt.IsZero() || validate(r.Mode, r.Values) != nil {
-			return ErrDecrypt
+			return state{}, ErrDecrypt
 		}
 	}
-	s.state = decoded
-	return nil
+	return decoded, nil
 }
 
 // Snapshot returns a defensive copy, or External revision zero for an absent ID.

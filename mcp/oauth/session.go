@@ -156,19 +156,44 @@ func (s *Server[B]) createSession(ctx context.Context, binding B, replaced strin
 // session and only then sets its cookie. Existing cookie authority is not a
 // fallback for a rejected explicit credential. Callers must bound the input body.
 func (s *Server[B]) Login(ctx context.Context, w http.ResponseWriter, r *http.Request, credential string) (SessionInfo, error) {
+	return s.LoginWith(ctx, w, r, func(ctx context.Context) (B, error) {
+		if credential == "" {
+			var zero B
+			return zero, ErrUnauthenticated
+		}
+		return s.opts.Authenticate(ctx, credential)
+	})
+}
+
+// LoginWith authenticates a consumer-owned sign-in ceremony using the same
+// admission, CSRF, session rotation and persistence rules as Login. authenticate
+// runs outside the authority's state lock; Resolve rechecks its binding before
+// committing. The callback must not write response headers or cookies. Callers
+// own input limits and any atomic account or one-time-grant transaction. Such a
+// transaction can commit even if subsequent session persistence fails.
+func (s *Server[B]) LoginWith(ctx context.Context, w http.ResponseWriter, r *http.Request, authenticate func(context.Context) (B, error)) (SessionInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return SessionInfo{}, err
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return SessionInfo{}, ErrClosed
+	}
 	if _, err := cookieValue(r, s.opts.Browser.SessionCookie); errors.Is(err, ErrAmbiguousCookie) {
 		return SessionInfo{}, err
 	}
 	if err := s.CheckBrowserMutation(r); err != nil {
 		return SessionInfo{}, err
 	}
-	if credential == "" {
+	if authenticate == nil {
 		return SessionInfo{}, ErrUnauthenticated
 	}
 	if !s.budgets.forPeer(requestPeer(r)).login.Allow() {
 		return SessionInfo{}, ErrLoginLimited
 	}
-	binding, err := s.opts.Authenticate(ctx, credential)
+	binding, err := authenticate(ctx)
 	if err != nil {
 		return SessionInfo{}, ErrUnauthenticated
 	}

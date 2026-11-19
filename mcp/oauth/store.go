@@ -69,6 +69,7 @@ type browserSession[B comparable] struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 type state[B comparable] struct {
+	CSRFKey     []byte                         `json:"csrf_key,omitempty"`
 	Clients     map[string]*client             `json:"clients"`
 	Grants      map[string]*grant[B]           `json:"grants"`
 	Tokens      map[string]*models.Token       `json:"tokens"`
@@ -99,14 +100,9 @@ func newStore[B comparable](path string) (*store[B], error) {
 	if err != nil {
 		return nil, fmt.Errorf("read OAuth state: %w", err)
 	}
-	if len(data) > maxStateBytes {
-		return nil, fmt.Errorf("OAuth state exceeds size limit")
-	}
-	if err = json.Unmarshal(data, &s.state); err != nil {
-		return nil, fmt.Errorf("decode OAuth state: %w", err)
-	}
-	if s.state.Clients == nil || s.state.Grants == nil || s.state.Tokens == nil || s.state.UsedRefresh == nil || s.state.Sessions == nil {
-		return nil, fmt.Errorf("incomplete OAuth state")
+	s.state, err = decodeState[B](data)
+	if err != nil {
+		return nil, err
 	}
 	s.prune()
 	// Pending consent is process-local and cannot exist during startup. Retire
@@ -126,6 +122,46 @@ func newStore[B comparable](path string) (*store[B], error) {
 	}
 	return s, nil
 }
+
+// ValidateState checks persisted OAuth authority without acquiring ownership,
+// pruning expired grants, migrating state or writing any files.
+func ValidateState[B comparable](data []byte) error {
+	_, err := decodeState[B](data)
+	return err
+}
+
+func decodeState[B comparable](data []byte) (state[B], error) {
+	var result state[B]
+	if len(data) > maxStateBytes {
+		return result, fmt.Errorf("OAuth state exceeds size limit")
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return result, fmt.Errorf("decode OAuth state: %w", err)
+	}
+	if result.Clients == nil || result.Grants == nil || result.Tokens == nil || result.UsedRefresh == nil || result.Sessions == nil {
+		return result, fmt.Errorf("incomplete OAuth state")
+	}
+	if len(result.CSRFKey) != 0 && len(result.CSRFKey) != 32 {
+		return result, fmt.Errorf("invalid OAuth proof key")
+	}
+	for _, client := range result.Clients {
+		if client == nil {
+			return result, fmt.Errorf("invalid OAuth client")
+		}
+	}
+	for _, grant := range result.Grants {
+		if grant == nil {
+			return result, fmt.Errorf("invalid OAuth grant")
+		}
+	}
+	for _, token := range result.Tokens {
+		if token == nil {
+			return result, fmt.Errorf("invalid OAuth token")
+		}
+	}
+	return result, nil
+}
+
 func (s *store[B]) save() (saveErr error) {
 	defer func() {
 		if saveErr != nil {
@@ -166,6 +202,7 @@ func (s *store[B]) restore() {
 // grants, tokens or refresh-history sets. Copy the mutable client records too.
 func (s *store[B]) approvalCheckpoint() state[B] {
 	checkpoint := state[B]{
+		CSRFKey:     s.state.CSRFKey,
 		Clients:     maps.Clone(s.state.Clients),
 		Grants:      maps.Clone(s.state.Grants),
 		Tokens:      maps.Clone(s.state.Tokens),

@@ -65,7 +65,7 @@ func TestCSRFProofFollowsBrowserIdentity(t *testing.T) {
 	require.NoError(t, s.CheckBrowserMutation(b))
 }
 
-func TestCSRFRestartRefreshesProofWithoutReplacingSession(t *testing.T) {
+func TestCSRFRestartPreservesProofAndSession(t *testing.T) {
 	s, opts := authority(t)
 	r, _ := bootstrapRequest(t, s)
 	r, signed := signInBrowser(t, s, r, loginKey)
@@ -76,12 +76,12 @@ func TestCSRFRestartRefreshesProofWithoutReplacingSession(t *testing.T) {
 	ref, _, err := restarted.BrowserSession(t.Context(), r)
 	require.NoError(t, err)
 	require.Equal(t, "admin", ref.ID)
-	require.ErrorIs(t, restarted.CheckBrowserMutation(r), ErrCSRF)
+	require.NoError(t, restarted.CheckBrowserMutation(r))
 	w := httptest.NewRecorder()
 	info, err := restarted.Bootstrap(t.Context(), w, r)
 	require.NoError(t, err)
 	require.True(t, info.Authenticated)
-	require.NotEqual(t, signed.CSRF, info.CSRF)
+	require.Equal(t, signed.CSRF, info.CSRF)
 	replaceBrowserCookies(t, r, w.Result().Cookies())
 	r.Header.Set("X-CSRF-Token", info.CSRF)
 	require.NoError(t, restarted.CheckBrowserMutation(r))

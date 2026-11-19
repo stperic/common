@@ -132,6 +132,8 @@ func TestLogoutWritesOnlyForExistingSessions(t *testing.T) {
 			s, opts := authority(t)
 			s.opts.Browser.LegacyPath = "/oauth"
 			r, _ := bootstrapRequest(t, s)
+			initialState, err := os.ReadFile(opts.StatePath)
+			require.NoError(t, err)
 			logout := func(raw string) {
 				t.Helper()
 				req := r.Clone(t.Context())
@@ -162,13 +164,14 @@ func TestLogoutWritesOnlyForExistingSessions(t *testing.T) {
 				require.Equal(t, "/oauth", cookies[0].Path)
 				require.Equal(t, "/", cookies[1].Path)
 			}
-			// Repeated anonymous requests must not create durable state.
+			// Repeated anonymous requests must not rewrite durable state.
 			for range 2 {
 				logout("")
 				logout("unknown-session")
 			}
-			_, err := os.Stat(opts.StatePath)
-			require.ErrorIs(t, err, os.ErrNotExist)
+			currentState, err := os.ReadFile(opts.StatePath)
+			require.NoError(t, err)
+			require.Equal(t, initialState, currentState)
 
 			w := httptest.NewRecorder()
 			_, err = s.Login(t.Context(), w, r, loginKey)

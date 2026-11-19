@@ -84,10 +84,6 @@ func New[B comparable](opts Options[B]) (*Server[B], error) {
 	if err := validateOptions(opts); err != nil {
 		return nil, err
 	}
-	var csrfKey [32]byte
-	if _, err := rand.Read(csrfKey[:]); err != nil {
-		return nil, fmt.Errorf("create browser proof key: %w", err)
-	}
 	opts.Resources = append([]Resource(nil), opts.Resources...)
 	opts.OwnedClients = maps.Clone(opts.OwnedClients)
 	if err := os.MkdirAll(filepath.Dir(opts.StatePath), 0700); err != nil {
@@ -102,6 +98,25 @@ func New[B comparable](opts Options[B]) (*Server[B], error) {
 		_ = lock.Close()
 		return nil, err
 	}
+	// Browser sessions and their signing key share one durable lifetime. An
+	// ordinary restart must not invalidate the proof held by an open editor.
+	if len(st.state.CSRFKey) == 0 {
+		st.state.CSRFKey = make([]byte, 32)
+		if _, err := rand.Read(st.state.CSRFKey); err != nil {
+			_ = lock.Close()
+			return nil, fmt.Errorf("create browser proof key: %w", err)
+		}
+		if err := st.save(); err != nil {
+			_ = lock.Close()
+			return nil, fmt.Errorf("save browser proof key: %w", err)
+		}
+	}
+	if len(st.state.CSRFKey) != 32 {
+		_ = lock.Close()
+		return nil, fmt.Errorf("invalid browser proof key in OAuth state")
+	}
+	var csrfKey [32]byte
+	copy(csrfKey[:], st.state.CSRFKey)
 	s := &Server[B]{csrfKey: csrfKey, fileLock: lock, opts: opts, store: st, pending: map[string]pendingRequest{}, fetchClient: metadataClient(), fetchSlots: make(chan struct{}, 4)}
 	if err := s.reconcileOwnedClients(); err != nil {
 		_ = lock.Close()

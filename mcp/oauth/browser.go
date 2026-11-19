@@ -20,8 +20,11 @@ type pendingRequest struct {
 // No API key, session token, authorization code or refresh token belongs here.
 type Page struct {
 	Title, Message, Pending, CSRF, Client, Resource, Scope, Identity, Callback string
-	SignedIn                                                                   bool
-	Connections                                                                []Connection
+	// AuthorizationURL restarts the same validated authorization after a
+	// consumer-owned sign-in rotates browser proof. Consent is still required.
+	AuthorizationURL string
+	SignedIn         bool
+	Connections      []Connection
 }
 
 // Connection is safe metadata for one revocable client grant.
@@ -107,7 +110,7 @@ func (s *Server[B]) authorize(w http.ResponseWriter, r *http.Request) {
 	id := randomToken("")
 	s.pending[digest(id)] = pendingRequest{Query: q, Browser: digest(csrf), Peer: peer, ExpiresAt: time.Now().UTC().Add(requestTTL)}
 	ref, signed := s.browserIdentity(r)
-	s.page(w, Page{Title: "Connect application", Pending: id, CSRF: csrf, Client: c.Name, Resource: q.Get("resource"), Scope: scope, Identity: s.identityLabel(r.Context(), ref, signed), SignedIn: signed, Callback: q.Get("redirect_uri")})
+	s.page(w, Page{Title: "Connect application", Pending: id, CSRF: csrf, Client: c.Name, Resource: q.Get("resource"), Scope: scope, Identity: s.identityLabel(r.Context(), ref, signed), SignedIn: signed, Callback: q.Get("redirect_uri"), AuthorizationURL: "/oauth/authorize?" + q.Encode()})
 }
 func (s *Server[B]) approve(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
@@ -138,7 +141,7 @@ func (s *Server[B]) approve(w http.ResponseWriter, r *http.Request) {
 	}()
 	ref, session, err := s.login(r)
 	if err != nil {
-		s.page(w, Page{Title: "Connect application", Message: "Sign-in failed. Check your key or try again shortly.", Pending: id, CSRF: r.PostForm.Get("csrf"), Client: s.clientName(p.Query.Get("client_id")), Resource: p.Query.Get("resource"), Scope: p.Query.Get("scope"), Callback: p.Query.Get("redirect_uri")})
+		s.page(w, Page{Title: "Connect application", Message: "Sign-in failed. Check your key or try again shortly.", Pending: id, CSRF: r.PostForm.Get("csrf"), Client: s.clientName(p.Query.Get("client_id")), Resource: p.Query.Get("resource"), Scope: p.Query.Get("scope"), Callback: p.Query.Get("redirect_uri"), AuthorizationURL: "/oauth/authorize?" + p.Query.Encode()})
 		return
 	}
 	resource, ok := s.resource(p.Query.Get("resource"))
