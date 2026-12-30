@@ -1,6 +1,6 @@
 # Protected credential records
 
-`common/secrets` owns encrypted, revisioned storage. Consumers decide what a credential means, who may change it, which destination may receive it, and how an accepted change becomes active. zzRouter uses provider and registry records; zztrace can use the same mechanism for forge or integration credentials without importing router types.
+`common/secrets` owns encrypted, revisioned storage. Consumers decide what a credential means, who may change it, which destination may receive it, and how an accepted change becomes active. For example, zzRouter uses these records for provider and registry credentials.
 
 The store uses AES-256-GCM with a fresh random nonce for each write and authenticated format metadata. IDs, field names and values are encrypted together. The format is versioned and bounded. It detects a wrong key or modified ciphertext; it does not detect an attacker restoring an older valid backup. Protect the directory, backups, key source and host accordingly. Encryption does not protect against a compromised process that legitimately holds the key.
 
