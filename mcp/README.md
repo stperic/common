@@ -17,13 +17,14 @@ Unknown tool names stay JSON-RPC protocol errors (`-32602`), as the MCP specific
 
 The SDK handles tool calls concurrently. A client must wait for a result before sending a call that depends on it. Over stdio, the SDK cancels calls still running when input reaches end of file, so keep input open until the last response arrives. The SDK's own `mcp.CommandTransport` and `mcp.IOTransport` clients do this.
 
-## Consumers and provenance
+## Usage
 
-Import `github.com/stperic/common/mcp`, usually as `commonmcp` alongside the official SDK's `mcp` package. The implementation and tests moved from the local `zzmcp` module without changing their contracts. The original repository retains historical source and trace evidence; new development belongs here.
+Import `github.com/stperic/common/mcp` as `commonmcp` alongside the
+official SDK's `mcp` package. Applications supply the tools, routing and
+authorization. Use the SDK's typed registration when you need its output
+schema validation and input coercion.
 
-zztrace uses the typed and raw-schema tool helpers for its traceability and authority servers. zzRouter uses shared server construction, schema normalization, error middleware and HTTP transport; it retains SDK typed registration to preserve its output-schema validation and input coercion. Both products keep their tools, routing and authorization.
-
-The owner selected Apache-2.0 for this component on 2026-10-18; see the root LICENSE and NOTICE. The repository is private. Consumers pin a released `github.com/stperic/common` module version and authenticate Git downloads as described in the root README.
+See the [module README](../README.md) for installation and licensing.
 
 ## Development
 

@@ -10,7 +10,7 @@ A consumer supplies a comparable, JSON-serializable binding and three policy cal
 
 A binding must contain no reusable credentials. Keep its JSON schema stable when upgrading an existing installation. Bindings, configured resource URLs and scopes are trusted consumer inputs; keep their encoded size small and bounded. For example, one product can bind a key ID, credential version and role. A different consumer can bind tenant, project, actor, target, stage, operation, worktree, base, grant epoch and human-approval reference. Its `Resolve` and `Authorize` callbacks consult its existing grant authority; these fields do not become a shared RBAC taxonomy. `TestSecondConsumerExactPermissionAndOwnership` exercises that second shape and live permission removal without importing either product.
 
-`Resolve`, `Authorize` and the renderer run inside the authority's serialized transaction and must not do network I/O or reenter the authority. Consumers with database-backed policy should provide a current local policy view or design an explicit transaction integration before adopting this package; remote zztrace authorization is not implemented by this library. Credential verification and client metadata fetching run outside the state mutex, and HTTP request/response I/O never holds it.
+`Resolve`, `Authorize` and the renderer run inside the authority's serialized transaction and must not do network I/O or reenter the authority. Consumers with database-backed policy should provide a current local policy view or design an explicit transaction integration before adopting this package. Credential verification and client metadata fetching run outside the state mutex, and HTTP request/response I/O never holds it.
 
 ## Integration
 

@@ -1,3 +1,15 @@
 .DS_Store
 /zzrelease
 /dist/
+
+# Local development files and planning notes
+/.agents/
+/.claude/
+/.codex/
+/AGENTS.md
+/docs/*-plan.md
+/docs/client-foundations-release.md
+/docs/reviews/
+.env
+.env.*
+!.env.example
